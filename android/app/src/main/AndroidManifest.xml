@@ -8,14 +8,16 @@
 
     <!-- No backup: the secret key must not leave this phone. -->
     <application
+        android:networkSecurityConfig="@xml/network"
         android:name=".PunchApp"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/no_backup"
         android:icon="@mipmap/ic_launcher"
-        android:label="UDP Punch"
+        android:label="PeerBurrow"
         android:theme="@style/Theme.Punch">
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">

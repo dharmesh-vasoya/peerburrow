@@ -6,3 +6,4 @@ peers.json
 settings.json
 received-from-*/
 .unfinished-*
+android/.kotlin/

@@ -1,27 +1,121 @@
-# UDP hole punching, encrypted, no server of our own
+<p align="center"><img src="icon.png" width="128" alt="PeerBurrow icon: two devices with a direct line through a wall"></p>
 
-    python app.py                # the window, on Windows
-    python3 app.py               # the window, on Linux
-    python punch.py kali         # the same without a window
+<h1 align="center">PeerBurrow</h1>
 
-Android: `android/`, build with `gradlew :app:assembleRelease`. All of them use the same engine and can
-talk to each other. The first time, pair two devices:
+<p align="center"><b>Free, open source, encrypted peer-to-peer file sharing, chat, video streaming and remote web access<br>
+between Android, Windows and Linux, through UDP hole punching. No account, no cloud, no server of your own.</b></p>
 
-1. Each side asks two public STUN servers "what is my address?" and prints a code.
-2. Copy each code to the other device and paste it (any chat or shared clipboard; codes are not secret).
-3. The first time only: compare the safety number on both screens, then type `yes`.
-4. Both sides send at the same moment, which opens both routers. Then chat and share files. `/quit` ends.
+<p align="center">
+<a href="https://github.com/dharmesh-vasoya/peerburrow/releases/latest/download/PeerBurrow.apk"><b>Download for Android (APK)</b></a> &nbsp;|&nbsp;
+<a href="#how-it-works">How it works</a> &nbsp;|&nbsp;
+<a href="#install">Windows and Linux</a> &nbsp;|&nbsp;
+<a href="#what-protects-the-link">Security</a> &nbsp;|&nbsp;
+<a href="#questions">Questions</a>
+</p>
 
-Needs Python 3.11+ and `cryptography` (Windows: `pip install cryptography`, Kali: `sudo apt install python3-cryptography`).
+<p align="center">
+<img src="docs/desktop.png" height="380" alt="PeerBurrow on Windows showing shared photos in the Media tab">
+<img src="docs/phone-player.png" height="380" alt="PeerBurrow on Android streaming a video from a paired computer">
+</p>
+
+PeerBurrow connects two of your devices directly, also when both are behind home routers (NAT) and nothing is
+forwarded. Both send to each other at the same moment, which opens the way through both routers. That is called UDP hole punching.
+Your files go straight from one device to the other and are never stored in between.
+
+## What you can do with it
+
+- **Share a folder** between phone and PC, read only, with downloads that continue after an interruption
+- **See photos and videos** of the other device as a gallery, and **stream videos** without downloading them first
+- **Chat** between the two devices
+- **Open a web server** of the other device, such as `localhost:8080`, in your own browser, without port forwarding
+- **Connect again with one press**, and wake the app on a device where nobody is there, with a password you set
+- See in a log what happens: which device has access, by which path, and what is shared
+
+It is free: no price, no ads, no sign-up, [MIT licence](LICENSE).
+
+## How it works
+
+A home router lets answers in, but not strangers. So neither device can simply call the other. PeerBurrow gets around that
+without a server in the middle:
+
+```mermaid
+sequenceDiagram
+    participant A as Your phone
+    participant H as Public helpers
+    participant B as Your PC
+    Note over A,B: 1. Each device asks for its public address
+    A->>H: What is my address? (STUN)
+    H-->>A: Your router's address and port
+    B->>H: What is my address? (STUN)
+    H-->>B: Your router's address and port
+    Note over A,B: 2. Tell each other, sealed so the helpers cannot read it (MQTT)
+    A->>H: Sealed note with the address
+    H->>B: Sealed note
+    B->>H: Sealed note with the address
+    H->>A: Sealed note
+    Note over A,B: 3. Both send at the same moment: each router now expects the other side
+    A--xB: First packet, may be dropped by the PC's router
+    B->>A: Gets through, the hole is open
+    Note over A,B: 4. Prove the keys, then talk directly
+    A->>B: Encrypted handshake (Noise KK)
+    B->>A: Encrypted handshake
+    A->>B: Files, chat, videos, web pages
+    B->>A: Files, chat, videos, web pages
+```
+
+The first time, step 2 is done by you: you copy a code from each device to the other and compare the safety number.
+On the same network the devices find the short way and stay inside it.
+
+What goes where:
+
+```mermaid
+flowchart LR
+    subgraph one["Your phone"]
+        P["PeerBurrow"]
+    end
+    subgraph two["Your PC"]
+        Q["PeerBurrow"]
+        F["Shared folder, read only"]
+        W["Web server you allowed"]
+        Q --- F
+        Q --- W
+    end
+    H["Public STUN and MQTT servers"]
+    P <==>|"Encrypted and direct: files, chat, videos, web pages"| Q
+    P -.->|"Only to find each other"| H
+    Q -.->|"Only to find each other"| H
+```
+
+## Install
+
+**Android 10 or newer:** download [PeerBurrow.apk](https://github.com/dharmesh-vasoya/peerburrow/releases/latest/download/PeerBurrow.apk),
+open it and allow the installation from your browser.
+
+**Windows and Linux**, with [Python](https://www.python.org/downloads/) 3.11 or newer:
+
+    git clone https://github.com/dharmesh-vasoya/peerburrow.git
+    cd peerburrow
+    pip install -r requirements.txt
+    python app.py
+
+On Debian, Ubuntu and Kali, install the parts with
+`sudo apt install python3-tk python3-cryptography python3-pil libsecret-tools` and start `python3 app.py`.
+
+`python punch.py NAME` is the same without a window. The Android app is built in `android/` with `gradlew :app:assembleRelease`.
+
+## Pair two devices
+
+1. Press "Pair a new device" on both. Each asks two public STUN servers "what is my address?" and shows a code.
+2. Copy each code to the other device (any chat will do; codes are not secret).
+3. Compare the safety number on both screens and confirm. This is needed only once.
+
+From then on, press Connect on both.
 
 ## Sharing a folder
 
-The folder you start the program in is shared, read only, with the other device, both ways:
+In the apps, choose the folder before you connect. It is shared read only, and each device decides for itself.
 
-    cd D:\some-folder
-    python D:\udp-punch\punch.py kali
-
-`/ls` lists the other side's files, `/get NAME` (or its number) downloads one, `/get *` all, `/mine` shows yours.
+In `punch.py`, the folder you start it in is shared. `/ls` lists the other side's files, `/get NAME` (or its number) downloads one, `/get *` all, `/mine` shows yours.
 Downloads go to `received-from-<name>` in your folder and never replace a file. Hidden files and links are
 left out. Your home folder, a whole drive and the key folder are refused. `/get` copies once; it does not keep folders in sync.
 
@@ -32,9 +126,9 @@ off, even by closing the program, continues where it stopped after the next conn
 In `punch.py`, `/code CODE` takes a newer code of the other device if its address changed or it was restarted.
 The apps do this by themselves.
 
-## Photos
+## Photos and videos
 
-If the shared folder has photos or videos, the other app shows them in the tab "Photos", as a grid of small previews. It opens
+If the shared folder has photos or videos, the other app shows them in the tab "Media", as a grid of small previews. It opens
 by itself when at least half of the files are photos or videos. Click one to see it large, and download the original if you want it.
 
 - The sharing device makes the previews. Details inside a photo, such as the place, do not go along (they do when the original is downloaded).
@@ -42,6 +136,9 @@ by itself when at least half of the files are photos or videos. Click one to see
 - On Windows and Linux this needs Pillow (`pip install pillow`, `sudo apt install python3-pil`). There HEIC photos and
   videos have no preview when the computer shares them; Android makes them for those too.
 - Both devices need version 1.2 or newer.
+
+Videos play while they arrive, and you can jump to any place. The phone plays them in the tab "Media"; the window opens them in the
+browser of the computer, which plays MP4 and WebM but not every other kind (then download it). Both devices need version 1.3.
 
 ## Connecting again, and remote wake (apps only)
 
@@ -53,7 +150,8 @@ Remote wake connects to a device while nobody is there. It is off until its owne
 1. sets a wake password (and the folder to share then), and
 2. allows the other device, one by one.
 
-The caller presses Connect, then "Wake it", and types that password. Five wrong passwords from a device block it for 15 minutes. The app has to be
+The caller presses Connect, then "Wake it", and types that password. It can be
+remembered if you tick the box: then Connect alone is enough. "Delete the saved wake password" or forgetting the device undoes it. Five wrong passwords from a device block it for 15 minutes. The app has to be
 running on the sleeping device; it cannot switch on a computer that is off. Clocks may differ by up to 5 minutes.
 
 ## Web servers over the link (apps only)
@@ -61,10 +159,11 @@ running on the sleeping device; it cannot switch on a computer that is off. Cloc
 A device can let a paired device open a web server that already runs on it, in the other device's normal browser.
 Nothing is opened to the local network or the internet.
 
-1. Windows or Linux: "Our web servers", add a name and the port, such as 80 or 443, and tick the device that may use it.
+1. Windows or Linux: "Our web servers", add a name and the port, such as 80 or 443, and tick the device that may use it,
+   or "All paired devices", which includes devices you pair later. Devices you never paired cannot use it.
 2. Connect. On the other device open the tab "Web" and press Open.
 
-The address is like `http://kali.localhost:8080/` (port 80) or `https://kali.localhost:8443/` (port 443), or another
+The address is like `http://linux-pc.localhost:8080/` (port 80) or `https://linux-pc.localhost:8443/` (port 443), or another
 free port if that one is taken. It works only on that device and only while connected. Good to know:
 
 - For port 443 the browser warns, because the certificate is made for another name. The link is encrypted either way.
@@ -72,7 +171,12 @@ free port if that one is taken. It works only on that device and only while conn
 - While connected, every program on the visiting device can use the opened address, not only the browser.
 - The Android app can open web servers, but not offer one.
 
-Options: `--no-lan` internet path only, `--no-stun` local network only, `--forget` drop a saved key.
+## Versions
+
+All apps share one number, in `version.py`. The window and the phone show it, and say so when the two devices differ, or when
+the window is still running an older version than the files on the disk. Raise the number before building a new APK.
+
+Options: `--version`, `--no-lan` internet path only, `--no-stun` local network only, `--forget` drop a saved key.
 Tests: `python -m unittest -v`
 
 ## What protects the link
@@ -88,11 +192,15 @@ Tests: `python -m unittest -v`
 | Peer asks for files outside the folder | It can only ask by number from the list we made, never by path |
 | MQTT server reads or links our notes | Sealed with a new key each, all one size; topics look random and change every hour |
 | Forged, changed or replayed wake call | Only the paired device can seal one; each works once and for 5 minutes at most |
+| Reading a saved wake password from the disk | Only a key made from it is saved, once it has worked, encrypted by the system: Windows account (DPAPI), Android key store, or the Linux keyring. Without a keyring it is not saved |
 | Guessing the wake password | Only paired and allowed devices may try, five times; it is never sent, and stored only as a slow hash |
+| Stranger tries a web server open to "all" | "All" means paired devices only; a forgotten device loses it at once |
 | Peer tries other ports or computers through us | It can name only a port we offered to it; we connect only to our own computer; everything else is refused and logged |
 | Others on the visitor's network use the tunnel | It listens on 127.0.0.1 only |
 | Peer floods the tunnel | At most 64 connections, with a limit on what each keeps in memory |
 | A picture made to do harm | Previews are made anew by the sharing side; the other side takes only a JPEG of at most 1600 x 1600 and 3 MB |
+| Another program or web page wants the video | The player's address works only on the same device, carries a random key, and ends with the connection |
+| Peer sends something else as a video | The browser gets it as a video only, never as a page |
 | Peer asks for endless previews | Only listed photos, one at a time, 32 waiting at most |
 | Peer sends a file named `../../x` | Unsafe names are refused; nothing is overwritten |
 
@@ -101,7 +209,24 @@ Tests: `python -m unittest -v`
 - It cannot hide that the two addresses talk, or when and how much. STUN servers, MQTT servers and
   anyone who gets a code see your addresses. The MQTT servers can also see that two addresses use the same topic.
 - Someone who controls the network can still block the link.
+- A program running as you, or a person at your unlocked device, can use a saved wake password as you can.
 - Anyone who can read `~/.udp-punch/identity.key` can pretend to be that device, and can read its MQTT notes, also old
   recorded ones. These hold addresses, not files or messages. From them they could also try to guess a weak wake password.
 - If both routers are "symmetric" (much mobile data and some office networks), a direct link is not possible without a relay server.
-- IPv4 only. It is a proof of concept and has had no outside security review.
+- IPv4 only.
+- It is a young project and has had no outside security review.
+
+## Questions
+
+**Is it free?** Yes, free to use, change and share.
+
+**Do I need a server, a VPN or port forwarding?** No. It uses free public STUN and MQTT servers only to find the other device. Your files,
+messages and videos do not go through them.
+
+**Does it work over mobile data?** Often. It depends on the mobile network: if both sides are behind "symmetric" NAT, no direct link is possible.
+
+**Can two PCs or two phones connect?** Yes, any two devices that run PeerBurrow.
+
+**Where are the keys?** In `~/.udp-punch` on a computer (the first name of this project) and in the private storage of the app on Android.
+
+Found a problem? [Open an issue](https://github.com/dharmesh-vasoya/peerburrow/issues). Please leave out your codes and addresses.

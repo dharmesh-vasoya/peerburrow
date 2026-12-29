@@ -11,7 +11,9 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import session as session_module
-from app import App
+import app as app_module
+from app import App, installed_version
+from version import VERSION
 from keys import save_peers
 from link import local_addresses
 from session import Session
@@ -124,6 +126,7 @@ class AppTest(unittest.TestCase):
         parts()["wake_now"].invoke()
         self.assertIn("password", app.error["text"])
         parts()["password"].insert(0, PASSWORD)
+        self.assertEqual("remember" in parts(), mine.vault is not None)
         self.shot("6-calling")
         parts()["wake_now"].invoke()
         self.assertNotIn("wake_now", parts())
@@ -176,6 +179,13 @@ class AppTest(unittest.TestCase):
         parts()["web_allow", port, "other"].invoke()
         self.assertEqual(mine.web_servers(), [{"port": port, "name": "My site", "devices": ["other"]}])
         self.shot("8-web")
+        parts()["web_all", port].invoke()                      # one box for all, the single ones make room
+        self.assertTrue(mine.web_servers()[0]["all"])
+        self.assertNotIn(("web_allow", port, "other"), parts())
+        self.shot("8-web-all")
+        parts()["web_all", port].invoke()
+        self.assertIn(("web_allow", port, "other"), parts())
+        self.assertFalse(mine.web_servers()[0]["all"])
         # theirs
         other.add_web_server("Camera", 443)
         other.add_web_server("Their site", port)
@@ -253,6 +263,18 @@ class AppTest(unittest.TestCase):
             viewer.move(1)
         self.until(lambda: viewer.shown == "none")
         self.assertIn("No preview", viewer.screen["text"])
+        self.assertFalse(viewer.play.winfo_manager())                      # only a video has the button
+        viewer.move(1)
+        self.assertTrue(viewer.play.winfo_manager())
+        self.until(lambda: mine.their_version == VERSION)
+        opened, real = [], webbrowser.open
+        webbrowser.open = opened.append
+        self.addCleanup(setattr, webbrowser, "open", real)
+        viewer.play.invoke()
+        got = []
+        threading.Thread(target=lambda: got.append(urllib.request.urlopen(opened[0], timeout=8).read())).start()
+        self.until(lambda: got == [b"no video"])
+        self.until(lambda: any("window is playing clip.mp4" in entry["text"] for entry in other.log))
         viewer.close()
         self.assertIsNone(gallery.viewer)
         gallery.click(At)
@@ -260,8 +282,32 @@ class AppTest(unittest.TestCase):
         self.assertIn("window is looking at previews of our photos", log)
         self.assertIn("window is viewing IMG_000.jpg", log)
         app.stop_button.invoke()                                           # closes the photo too
+        self.assertRaises(OSError, urllib.request.urlopen, opened[0], timeout=3)
         self.until(lambda: "connect" in app.parts)
         self.assertIsNone(app.gallery)
+
+    def test_says_when_the_window_is_older_than_its_files(self):
+        self.assertIn(VERSION, self.root.title())
+        self.assertEqual((installed_version(), self.app.version_line["text"]), (VERSION, f"Version {VERSION}"))
+        newer = self.homes[0] / "version.py"
+        newer.write_text('VERSION = "99.1"\n')
+        real, app_module.VERSION_FILE = app_module.VERSION_FILE, newer
+        self.addCleanup(setattr, app_module, "VERSION_FILE", real)
+        self.app.next_look = 0
+        self.app.look_for_newer()
+        self.assertIn("99.1 is installed: close", self.app.version_line["text"])
+
+    def test_other_device_has_another_version(self):
+        app, (mine, other) = self.app, self.sessions
+        save_peers(mine.home, {"other": other.meet.mine.hex()})
+        save_peers(other.home, {"window": mine.meet.mine.hex()})
+        app.go("device", "other")
+        app.parts["connect"].invoke()
+        other.connect("window")
+        self.until(lambda: mine.their_version == VERSION)
+        self.assertNotIn("Update", app.where["text"])
+        mine.link.streams._later(mine.link.streams._their_version, b"")
+        self.until(lambda: "other has version older than 1.3" in app.where["text"])
 
     def test_nobody_answers(self):
         old, session_module.CALL_FOR = session_module.CALL_FOR, 0.5

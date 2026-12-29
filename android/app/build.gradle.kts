@@ -5,6 +5,9 @@ plugins {
     id("com.chaquo.python")
 }
 
+// One number for all apps.
+val number = Regex("VERSION = \"(.+?)\"").find(File(rootDir.parentFile, "version.py").readText())!!.groupValues[1]
+
 android {
     namespace = "com.udppunch.app"
     compileSdk = 35
@@ -12,8 +15,8 @@ android {
         applicationId = "com.udppunch.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = number.split(".").let { it[0].toInt() * 100 + it[1].toInt() }
+        versionName = number
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     buildTypes {
@@ -34,7 +37,7 @@ android {
 // The same tested engine as on Windows and Linux, copied in at build time.
 val engine = tasks.register<Sync>("engine") {
     from(rootDir.parentFile) {
-        include("secure.py", "link.py", "files.py", "keys.py", "mqtt.py", "meet.py", "streams.py", "previews.py", "session.py")
+        include("secure.py", "link.py", "files.py", "keys.py", "mqtt.py", "meet.py", "streams.py", "previews.py", "version.py", "media.py", "vault.py", "session.py")
     }
     into(layout.buildDirectory.dir("engine"))
 }
@@ -59,5 +62,7 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-ui:1.5.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 }

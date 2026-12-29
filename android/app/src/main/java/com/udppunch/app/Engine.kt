@@ -22,7 +22,7 @@ data class Message(val mine: Boolean, val text: String, val time: String)
 data class RemoteFile(val name: String, val size: Long, val kind: String)
 data class Download(val status: String, val percent: Int, val note: String)
 data class Offer(val port: Int, val name: String, val url: String)
-data class Wake(val passwordSet: Boolean, val folder: String, val devices: List<String>)
+data class Wake(val passwordSet: Boolean, val folder: String, val devices: List<String>, val remembered: List<String> = emptyList())
 
 data class State(
     val phase: String = "starting",
@@ -35,6 +35,10 @@ data class State(
     val peer: String = "",
     val symmetric: Boolean = false,
     val wakeSent: Boolean = false,
+    val savedKeyUsed: Boolean = false,
+    val version: String = "",
+    val theirVersion: String = "",
+    val otherVersion: Boolean = false,
     val messages: List<Message> = emptyList(),
     val downloads: Map<String, Download> = emptyMap(),
     val log: List<Entry> = emptyList(),
@@ -95,6 +99,12 @@ object Engine {
         @Suppress("UNREACHABLE_CODE") null
     }
 
+    /** The address of a video for the player, and a problem in plain words. One of them is empty. */
+    suspend fun play(name: String): Pair<String, String> = withContext(Dispatchers.IO) {
+        val answer = phone.callAttr("play", name).toString()
+        answer.substringBefore('\n') to answer.substringAfter('\n', "")
+    }
+
     /** Only a JPEG of a size that we would have made ourselves. */
     private fun decode(data: ByteArray): Bitmap? {
         if (data.isEmpty()) return null
@@ -123,6 +133,9 @@ object Engine {
             folder = json.getString("folder"), sharedCount = json.getInt("shared_count"),
             code = json.getString("code"), safety = json.getString("safety"), peer = json.getString("peer"),
             symmetric = json.getBoolean("symmetric"), wakeSent = json.getBoolean("wake_sent"),
+            savedKeyUsed = json.getBoolean("saved_key_used"),
+            version = json.getString("version"), theirVersion = json.getString("their_version"),
+            otherVersion = json.getBoolean("other_version"),
             messages = json.getJSONArray("messages").objects()
                 .map { Message(it.getBoolean("mine"), it.getString("text"), it.getString("time")) },
             downloads = json.getJSONArray("downloads").objects().associate {
@@ -133,7 +146,7 @@ object Engine {
             offers = json.getJSONArray("offers").objects()
                 .map { Offer(it.getInt("port"), it.getString("name"), it.getString("url")) },
             devices = JSONArray(read("devices_json")).strings(),
-            wake = Wake(wake.getBoolean("password_set"), wake.getString("folder"), wake.getJSONArray("devices").strings()),
+            wake = Wake(wake.getBoolean("password_set"), wake.getString("folder"), wake.getJSONArray("devices").strings(), wake.getJSONArray("remembered").strings()),
         )
     }
 

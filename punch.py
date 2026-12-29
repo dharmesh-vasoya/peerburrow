@@ -1,7 +1,7 @@
 """Encrypted chat and folder sharing between two devices behind routers, with no server of our own.
 
-    python punch.py kali        (on Windows)
-    python3 punch.py windows    (on Kali)
+    python punch.py linux-pc    (on Windows)
+    python3 punch.py windows    (on Linux)
 
 The name is your own label for the other device. The folder you start it in is
 shared, read only, with that device. Downloads go to received-from-<name>.
@@ -17,6 +17,7 @@ from files import RECEIVED, Files, TransferError, clean, why_not_share
 from keys import NAME, KeyProblem, load_identity, load_peers, save_peers
 from link import STUN_SERVERS, Link, local_addresses, main_address, resolve
 from previews import Previews
+from version import VERSION
 from secure import Rejected, read_code, safety_number
 
 
@@ -95,7 +96,8 @@ def command(link, files, line):
 
 def main():
     parser = argparse.ArgumentParser(description="Encrypted UDP hole punching chat")
-    parser.add_argument("peer", help="your label for the other device, such as kali")
+    parser.add_argument("--version", action="version", version=VERSION)
+    parser.add_argument("peer", help="your label for the other device, such as linux-pc")
     parser.add_argument("--no-lan", action="store_true",
                         help="leave local addresses out: use only the internet path")
     parser.add_argument("--no-stun", action="store_true", help="local network only, contact no STUN server")

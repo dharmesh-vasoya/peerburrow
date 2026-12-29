@@ -277,7 +277,8 @@ class FilesTest(Connected):
         for _ in range(2):
             temporary = tempfile.TemporaryDirectory()
             self.addCleanup(temporary.cleanup)
-            folders.append(pathlib.Path(temporary.name).resolve())
+            folders.append(pathlib.Path(temporary.name).resolve() / "share")  # nobody else writes next to it
+            folders[-1].mkdir()
         net = Net(**net)
         self.sides = [Side(net, f"8.0.0.{i + 1}", "cone", folder=folder) for i, folder in enumerate(folders)]
         self.assertTrue(self.connect(*self.sides, 15))
@@ -508,7 +509,7 @@ class ShareTest(unittest.TestCase):
     def test_what_is_offered(self):
         with tempfile.TemporaryDirectory() as name:
             root = pathlib.Path(name).resolve()
-            for inside in ("in", ".git", "received-from-kali"):
+            for inside in ("in", ".git", "received-from-linux-pc"):
                 (root / inside).mkdir()
                 (root / inside / "f").write_bytes(b"x")
             (root / ".env").write_bytes(b"secret")

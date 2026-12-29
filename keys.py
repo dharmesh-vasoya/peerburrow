@@ -1,11 +1,16 @@
 """This device's secret key, and the keys of the devices we trust."""
+import contextlib
 import json
 import os
 import re
+import threading
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
 NAME = re.compile(r"[A-Za-z0-9_-]{1,32}")  # what a device may be called
+
+
+_settings = threading.RLock()  # threads of this program change them one after the other
 
 
 class KeyProblem(Exception):
@@ -42,11 +47,18 @@ def save_peers(home, peers):
 
 def load_settings(home):
     path = home / "settings.json"
-    return json.loads(path.read_text("utf-8")) if path.exists() else {}
+    with _settings:
+        return json.loads(path.read_text("utf-8")) if path.exists() else {}
 
 
-def save_settings(home, settings):
-    _save(home / "settings.json", settings)
+@contextlib.contextmanager
+def change_settings(home):
+    """Gives the settings and saves them at the end, unless something went wrong.
+    Take no other lock inside."""
+    with _settings:
+        settings = load_settings(home)
+        yield settings
+        _save(home / "settings.json", settings)
 
 
 def _save(path, data):

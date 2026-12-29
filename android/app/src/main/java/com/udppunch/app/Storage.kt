@@ -118,7 +118,7 @@ object Storage {
     }
 
     private fun folder(device: String, name: String) =
-        "${Environment.DIRECTORY_DOWNLOADS}/UDP Punch/$device/" + name.substringBeforeLast('/', "")
+        "${Environment.DIRECTORY_DOWNLOADS}/PeerBurrow/$device/" + name.substringBeforeLast('/', "")
             .let { if (it.isEmpty()) "" else "$it/" }
 
     @JvmStatic

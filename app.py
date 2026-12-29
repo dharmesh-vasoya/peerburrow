@@ -1,19 +1,24 @@
 """The window for Windows and Linux:  python app.py"""
 import argparse
 import pathlib
+import re
 import sys
+import time
 import tkinter as tk
 import webbrowser
 from tkinter import filedialog, font, messagebox, ttk
 
 from files import clean
-from keys import KeyProblem, load_settings, save_settings
+from keys import KeyProblem, change_settings, load_settings
 from previews import pillow, read_preview
 from session import LIVE, REST, Problem, Session
+from version import VERSION
 
 INK, SOFT, LINE, PAPER, SIDE = "#16232e", "#5d6d7a", "#d9e0e5", "#ffffff", "#f1f4f6"
 ACCENT, ACCENT_DARK, PALE = "#0b6e69", "#085551", "#e0efee"
 GOOD, WAIT, BAD = "#1d8a4e", "#b26a00", "#b3261e"
+
+VERSION_FILE = pathlib.Path(__file__).with_name("version.py")
 
 STATUS = {
     "idle": ("Not connected", SOFT), "ended": ("Not connected", SOFT),
@@ -38,7 +43,12 @@ class App:
         self.folder = tk.StringVar(root, load_settings(session.home).get("folder", ""))
         self.parts, self.gallery = {}, None
         self._styles()
-        root.title("UDP Punch")
+        root.title(f"PeerBurrow {VERSION}")
+        icon = pathlib.Path(__file__).with_name("icon.png")
+        if icon.exists():
+            self.icon = tk.PhotoImage(master=root, file=icon)
+            root.iconphoto(True, self.icon)
+        self.next_look = 0
         root.configure(bg=PAPER)
         root.minsize(self.px(720), self.px(520))
         root.geometry(f"{self.px(940)}x{self.px(680)}")
@@ -93,7 +103,7 @@ class App:
     def _sidebar(self):
         side = ttk.Frame(self.root, style="Side.TFrame", padding=self.px(14))
         side.grid(row=0, column=0, sticky="ns")
-        tk.Label(side, text="UDP Punch", font=self.title, bg=SIDE, fg=INK).pack(anchor="w", pady=(0, self.px(16)))
+        tk.Label(side, text="PeerBurrow", font=self.title, bg=SIDE, fg=INK).pack(anchor="w", pady=(0, self.px(16)))
         tk.Label(side, text="Devices", font=self.small, bg=SIDE, fg=SOFT).pack(anchor="w")
         self.device_list = ttk.Frame(side, style="Side.TFrame", width=self.px(190))
         self.device_list.pack(fill="x", pady=(self.px(4), self.px(10)))
@@ -106,6 +116,9 @@ class App:
         self.wake_line = tk.Label(side, font=self.small, bg=SIDE, fg=SOFT, justify="left",
                                   wraplength=self.px(190))
         self.wake_line.pack(side="bottom", anchor="w", pady=(0, self.px(6)))
+        self.version_line = tk.Label(side, text=f"Version {VERSION}", font=self.small, bg=SIDE, fg=SOFT, justify="left",
+                                     wraplength=self.px(190))
+        self.version_line.pack(side="bottom", anchor="w", pady=(0, self.px(6)))
 
     def _main(self):
         main = ttk.Frame(self.root, padding=(self.px(24), self.px(18)))
@@ -223,9 +236,8 @@ class App:
     def set_folder(self, folder):
         if folder != self.folder.get():
             self.folder.set(folder)
-            settings = load_settings(self.session.home)
-            settings["folder"] = folder
-            save_settings(self.session.home, settings)
+            with change_settings(self.session.home) as settings:
+                settings["folder"] = folder
         if "folder" in self.parts:
             self.parts["folder"].configure(text=folder or "Nothing is shared")
 
@@ -251,7 +263,7 @@ class App:
     def _pair(self):
         self._heading("Pair a new device", "Needed once per device. Open this app on both devices. Each one shows a "
                       "code to paste into the other, and a number to compare.")
-        name = self._field("name", "Name for the other device, such as kali or phone")
+        name = self._field("name", "Name for the other device, such as linux-pc or phone")
         self._folder_row()
         start = lambda *_: self.attempt(self.session.begin, name.get(), self.folder.get() or None)
         self._button("start", "Start pairing", start, True)
@@ -278,7 +290,15 @@ class App:
             if messagebox.askyesno("Forget device", f"Forget {name}? It loses access, and you have to pair again.",
                                    parent=self.root) and self.attempt(self.session.forget, name):
                 self.go("pair")
+        if name in self.session.wake_settings()["remembered"]:
+            self._forget_password(name)
         self._button("forget", "Forget this device", forget)
+
+    def _forget_password(self, name):
+        def forget():
+            self.session.forget_wake_password(name)
+            self.parts["forget_password"].configure(state="disabled", text="Saved wake password deleted")
+        self._button("forget_password", "Delete the saved wake password", forget)
 
     def _wake(self):
         wake = self.session.wake_settings()
@@ -299,8 +319,8 @@ class App:
 
     def _web(self):
         self._heading("Our web servers", "Lets a paired device open a web server that runs on this computer, in its "
-                      "own browser, through the encrypted link. Nobody may until you tick the device. The web "
-                      "server takes such a visitor for somebody at this computer.")
+                      "own browser, through the encrypted link. Nobody may until you tick the device, or "
+                      "all paired devices, also those you pair later. The web server takes such a visitor for somebody at this computer.")
         self._own_servers(self.body, self.session.devices(), lambda: self.go("web"))
         name = self._field("web_name", "Name, such as My site")
         port = self._field("web_port", "Port, such as 80 or 443")
@@ -325,7 +345,16 @@ class App:
             button = ttk.Button(row, text="Remove", command=remove)
             button.pack(side="right")
             self.parts["web_remove", port] = button
-            for device in reversed(devices):
+            every = tk.BooleanVar(row, bool(server.get("all")))
+
+            def change(port=port, every=every):
+                self.attempt(self.session.allow_web_all, port, every.get())
+                again()
+            box = ttk.Checkbutton(row, text="All paired devices may use it", variable=every, command=change)
+            box.keep = every
+            box.pack(side="right", padx=self.px(10))
+            self.parts["web_all", port] = box
+            for device in () if server.get("all") else reversed(devices):
                 allowed = tk.BooleanVar(row, device in server["devices"])
                 box = ttk.Checkbutton(row, text=f"{device} may use it", variable=allowed)
                 box.configure(command=lambda p=port, d=device, v=allowed: self.attempt(
@@ -345,13 +374,27 @@ class App:
         if self.drawn[0] != "calling":
             return
         if self.session.state()["wake_sent"]:
-            self._label("Waking it. If nothing happens, the password may be wrong or remote wake is off there.")
+            saved = self.session.saved_key_used
+            self._label(("Waking it with the saved password." if saved else "Waking it.")
+                        + " If nothing happens, the password may be wrong or remote wake is off there.")
+            if saved:
+                self._forget_password(self.session.device)
             return
         password = self._field("password", "Nobody there? Type the wake password that was set on that device",
                                show="\u2022")
 
+        remember = tk.BooleanVar(self.body, False)
+        if self.session.vault:
+            box = ttk.Checkbutton(self.body, text="Remember it on this computer, encrypted, and use it with Connect",
+                                  variable=remember)
+            box.pack(anchor="w", pady=(0, self.px(10)))
+            self.parts["remember"] = box
+        else:
+            tk.Label(self.body, font=self.small, bg=PAPER, fg=SOFT, text="It can be remembered only with a keyring and "
+                     "secret-tool (sudo apt install libsecret-tools).").pack(anchor="w", pady=(0, self.px(10)))
+
         def wake(*_):
-            if self.attempt(self.session.wake_now, password.get()):
+            if self.attempt(self.session.wake_now, password.get(), remember.get()):
                 self.drawn = None
                 self.draw()
         self._button("wake_now", "Wake it", wake)
@@ -395,7 +438,7 @@ class App:
         chat = ttk.Frame(book, padding=(0, self.px(10)))
         book.add(files, text="Their files")
         photos = ttk.Frame(book, padding=(0, self.px(10)))
-        book.add(photos, text="Photos", state="hidden")
+        book.add(photos, text="Media", state="hidden")
         self.gallery = Gallery(self, photos)
         book.add(chat, text="Chat")
         web = ttk.Frame(book, padding=(self.px(10), self.px(12)))
@@ -480,7 +523,17 @@ class App:
 
     # -------------------------------------------------------------- refreshing
 
+    def look_for_newer(self):
+        """The files here may have been updated while this window was open."""
+        if time.monotonic() >= self.next_look:
+            self.next_look = time.monotonic() + 5
+            installed = installed_version()
+            if installed and installed != VERSION:
+                self.version_line.configure(fg=BAD, text=f"Version {VERSION}. Version {installed} is installed: close "
+                                                         "this window and start it again.")
+
     def tick(self, again=True):
+        self.look_for_newer()
         state = self.session.state()
         phase = state["phase"]
         if phase not in REST:
@@ -501,6 +554,9 @@ class App:
             count = f" ({state['shared_count']} files)" if phase in LIVE else ""
             lines.append(f"Shared by us, read only: {state['folder']}{count}" if state["folder"]
                          else "We share nothing")
+            if state["other_version"]:
+                lines.append(f"{state['device']} has version {state['their_version']}, this is {VERSION}. "
+                             "Update the older one.")
             if state["symmetric"]:
                 lines.append("This network makes direct connections over the internet difficult.")
             self.where.configure(text="\n".join(lines))
@@ -559,6 +615,14 @@ class App:
         self.root.destroy()
 
 
+def installed_version():
+    try:
+        found = re.search(r'^VERSION = "([\d.]+)"', VERSION_FILE.read_text("utf-8"), re.MULTILINE)
+    except OSError:
+        return ""
+    return found[1] if found else ""
+
+
 class Gallery:
     """The photos and videos among their files, as a grid. Only what is on the
     screen is drawn and fetched, so a folder with thousands of photos is fine."""
@@ -586,12 +650,12 @@ class Gallery:
         """A new list. If most of the folder is photos, it opens as a gallery."""
         book = self.app.parts["book"]
         self.items = items
-        book.tab(self.frame, state="normal" if items else "hidden", text=f"Photos ({len(items)})")
+        book.tab(self.frame, state="normal" if items else "hidden", text=f"Media ({len(items)})")
         if of and not self.offered:
             self.offered = True
             if 2 * len(items) >= of:
                 book.select(self.frame)
-        self.note.configure(text="Click a photo to see it large." if pillow() else
+        self.note.configure(text="Click a photo to see it large, or a video to play it." if pillow() else
                             "To see the pictures here, this computer needs Pillow:  "
                             + ("pip install pillow" if sys.platform == "win32" else "sudo apt install python3-pil"))
         self.lay_out()
@@ -675,7 +739,8 @@ class Viewer:
         self.back = ttk.Button(row, text="Previous", command=lambda: self.move(-1))
         self.next = ttk.Button(row, text="Next", command=lambda: self.move(1))
         self.save = ttk.Button(row, style="Main.TButton", command=lambda: app.attempt(app.session.get, self.name))
-        for button in (self.back, self.next, self.save):
+        self.play = ttk.Button(row, text="Play in browser", style="Main.TButton", command=lambda: app.attempt(self.start))
+        for button in (self.back, self.next, self.play, self.save):
             button.pack(side="left", padx=(0, px(8)))
         self.label = tk.Label(row, font=app.small, bg=PAPER, fg=SOFT, anchor="w")
         self.label.pack(side="left", fill="x", expand=True)
@@ -694,11 +759,18 @@ class Viewer:
     def name(self):
         return self.items[self.index][0]
 
+    def start(self):
+        webbrowser.open(self.app.session.play(self.name))
+
     def move(self, way):
         self.index = min(len(self.items) - 1, max(0, self.index + way))
         self.back.configure(state="normal" if self.index else "disabled")
         self.next.configure(state="normal" if self.index < len(self.items) - 1 else "disabled")
         self.top.title(clean(self.name))
+        if self.items[self.index][1] == "video":
+            self.play.pack(side="left", padx=(0, self.app.px(8)), before=self.save)
+        else:
+            self.play.pack_forget()
         self.label.configure(text=f"{self.index + 1} of {len(self.items)}   {clean(self.name)}")
         self.shown = self.image = None  # which size is drawn: None, "small", "big" or "none"
         self.draw()
@@ -719,7 +791,9 @@ class Viewer:
         ppm = read_preview(data, box)
         self.shown = "none" if big == b"" else kind
         self.image = tk.PhotoImage(master=self.top, data=ppm) if ppm else None
-        self.screen.configure(image=self.image or "", text="" if ppm else "No preview. You can still download the file.")
+        self.screen.configure(image=self.image or "", text="" if ppm else ("Press Play. If the browser cannot play this kind of video, download it."
+                                                                           if self.items[self.index][1] == "video" else
+                                                                           "No preview. You can still download the file."))
 
     def tick(self, state):
         self.draw()
@@ -741,6 +815,7 @@ def session_call(app, name, *arguments):
 
 def main():
     parser = argparse.ArgumentParser(description="Encrypted folder sharing and chat")
+    parser.add_argument("--version", action="version", version=VERSION)
     parser.add_argument("--home", type=pathlib.Path, default=pathlib.Path.home() / ".udp-punch",
                         help="folder of the keys")
     args = parser.parse_args()
@@ -752,7 +827,7 @@ def main():
         session = Session(args.home)
     except KeyProblem as problem:
         root.withdraw()
-        messagebox.showerror("UDP Punch", str(problem))
+        messagebox.showerror("PeerBurrow", str(problem))
         sys.exit(1)
     App(root, session)
     root.mainloop()

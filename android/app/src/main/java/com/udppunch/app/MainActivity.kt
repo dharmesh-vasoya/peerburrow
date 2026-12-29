@@ -55,7 +55,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.launch
 
 private val Light = lightColorScheme(
@@ -177,7 +188,7 @@ private fun Header(state: State, page: String, home: () -> Unit, disconnect: () 
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                if (state.resting) "UDP Punch" else state.device, style = MaterialTheme.typography.headlineSmall,
+                if (state.resting) "PeerBurrow" else state.device, style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -254,15 +265,24 @@ private fun Home(
             )
             OutlinedButton({ go("wake") }, Modifier.padding(top = 8.dp)) { Text("Set up") }
         }
+        Text(
+            "Version ${state.version}", Modifier.padding(start = 16.dp, bottom = 12.dp),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Panel { Title("Activity"); state.log.takeLast(40).reversed().forEach { LogLine(it) } }
     }
     if (managing.isNotEmpty()) {
         AlertDialog(
             { managing = "" }, title = { Text(managing) },
             text = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("May wake this phone when you are away", Modifier.weight(1f))
-                    Switch(managing in state.wake.devices, { on -> act("allow_wake", arrayOf(managing, on)) {}; if (!state.wake.passwordSet) managing = "" })
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("May wake this phone when you are away", Modifier.weight(1f))
+                        Switch(managing in state.wake.devices, { on -> act("allow_wake", arrayOf(managing, on)) {}; if (!state.wake.passwordSet) managing = "" })
+                    }
+                    if (managing in state.wake.remembered) OutlinedButton(
+                        { act("forget_wake_password", arrayOf(managing)) {} }, Modifier.padding(top = 12.dp),
+                    ) { Text("Delete the saved wake password") }
                 }
             },
             confirmButton = { TextButton({ managing = "" }) { Text("Done") } },
@@ -355,6 +375,7 @@ private fun Busy(state: State, act: (String, Array<Any>, () -> Unit) -> Unit) = 
         },
         when {
             state.phase != "calling" -> ""
+            state.savedKeyUsed -> "Waking it with the saved password. If nothing happens, the password may have changed or remote wake is off there."
             state.wakeSent -> "Waking it. If nothing happens, the password may be wrong or remote wake is off there."
             else -> "Press Connect there too. No code is needed."
         },
@@ -365,16 +386,21 @@ private fun Busy(state: State, act: (String, Array<Any>, () -> Unit) -> Unit) = 
         OutlinedButton({ asking = true }) { Text("Nobody there? Wake it") }
         if (asking) {
             var password by remember { mutableStateOf("") }
+            var keep by remember { mutableStateOf(false) }
             AlertDialog(
                 { asking = false }, title = { Text("Wake ${state.device}") },
                 text = {
                     Column {
                         Text("Type the wake password that was set on ${state.device}.")
                         Secret(password, "Wake password") { password = it }
+                        Row(Modifier.fillMaxWidth().clickable { keep = !keep }.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(keep, { keep = it })
+                            Text("Remember it on this phone, encrypted")
+                        }
                     }
                 },
                 confirmButton = {
-                    Button({ act("wake_now", arrayOf(password)) {}; asking = false }, enabled = password.isNotEmpty()) { Text("Wake it") }
+                    Button({ act("wake_now", arrayOf(password, keep)) {}; asking = false }, enabled = password.isNotEmpty()) { Text("Wake it") }
                 },
                 dismissButton = { TextButton({ asking = false }) { Text("Cancel") } },
             )
@@ -429,20 +455,24 @@ private fun Confirm(state: State, act: (String, Array<Any>, () -> Unit) -> Unit)
 @Composable
 private fun ColumnScope.Live(state: State, act: (String, Array<Any>, () -> Unit) -> Unit) {
     val photos = remember(state.files) { state.files.filter { it.kind.isNotEmpty() } }
-    val tabs = if (photos.isEmpty()) listOf("Files", "Chat", "Web", "Log") else listOf("Photos", "Files", "Chat", "Web", "Log")
+    val tabs = if (photos.isEmpty()) listOf("Files", "Chat", "Web", "Log") else listOf("Media", "Files", "Chat", "Web", "Log")
     var picked by rememberSaveable { mutableStateOf("") }
     // Until somebody picks a tab: a folder that is mostly photos opens as a gallery.
-    val tab = if (picked in tabs) picked else if (photos.isNotEmpty() && 2 * photos.size >= state.files.size) "Photos" else "Files"
+    val tab = if (picked in tabs) picked else if (photos.isNotEmpty() && 2 * photos.size >= state.files.size) "Media" else "Files"
     val context = LocalContext.current
     Text(
         "Path: ${state.peer}\n" + if (state.folder.isEmpty()) "We share nothing" else "Shared by us, read only: ${state.folder} (${state.sharedCount} files)",
         Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+    if (state.otherVersion) Text(
+        "${state.device} has version ${state.theirVersion}, this is ${state.version}. Update the older one.",
+        Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+    )
     TabRow(tabs.indexOf(tab), containerColor = Color.Transparent) {
         for (name in tabs) Tab(tab == name, { picked = name }, text = { Text(name, maxLines = 1, softWrap = false) })
     }
     when (tab) {
-        "Photos" -> Gallery(photos, state, act)
+        "Media" -> Gallery(photos, state, act)
         "Files" -> {
             LazyColumn(Modifier.weight(1f)) {
                 if (state.files.isEmpty()) item { Text("No files here.", Modifier.padding(16.dp)) }
@@ -538,7 +568,7 @@ private fun Preview(file: RemoteFile, big: Boolean, modifier: Modifier, scale: C
         val ready = picture
         if (ready != null) Image(ready, file.name, Modifier.fillMaxSize(), contentScale = scale)
         else if (none) Text(
-            if (big) "No preview. You can still download the file." else file.name.substringAfterLast('/'),
+            if (big && file.kind == "video") "" else if (big) "No preview. You can still download the file." else file.name.substringAfterLast('/'),
             Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis,
         ) else if (big) CircularProgressIndicator()
         if (file.kind == "video") Text(
@@ -568,11 +598,28 @@ private fun ColumnScope.Gallery(photos: List<RemoteFile>, state: State, act: (St
     if (start < 0) return
     Dialog({ open = "" }, DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = Color.Black, contentColor = Color.White) {
+            val scope = rememberCoroutineScope()
+            var playing by remember { mutableStateOf("") }
+            var address by remember { mutableStateOf("") }
+            var trouble by remember { mutableStateOf("") }
             val pager = rememberPagerState(start) { photos.size }
             Column(Modifier.fillMaxSize()) {
                 HorizontalPager(pager, Modifier.weight(1f), key = { photos[it].name }) { page ->
-                    Preview(photos[page], true, Modifier.fillMaxSize(), ContentScale.Fit)
+                    val shown = photos[page]
+                    if (shown.kind == "video" && playing == shown.name && page == pager.currentPage && address.isNotEmpty()) {
+                        VideoPlayer(address, Modifier.fillMaxSize())
+                    } else Box(Modifier.fillMaxSize(), Alignment.Center) {
+                        Preview(shown, true, Modifier.fillMaxSize(), ContentScale.Fit)
+                        if (shown.kind == "video") Button({
+                            scope.launch {
+                                val (found, why) = Engine.play(shown.name)
+                                address = found; trouble = why; playing = shown.name
+                            }
+                        }) { Text("\u25B6  Play") }
+                    }
                 }
+                LaunchedEffect(pager.currentPage) { playing = ""; trouble = "" }
+                if (trouble.isNotEmpty()) Text(trouble, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 val file = photos.getOrNull(pager.currentPage) ?: return@Column
                 Text(
                     "${pager.currentPage + 1} of ${photos.size}   ${file.name.substringAfterLast('/')}   ${sizeText(file.size)}",
@@ -584,5 +631,32 @@ private fun ColumnScope.Gallery(photos: List<RemoteFile>, state: State, act: (St
                 }
             }
         }
+    }
+}
+
+/** Plays while the video arrives. The address leads to our own engine on this phone. */
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun VideoPlayer(address: String, modifier: Modifier) {
+    val context = LocalContext.current
+    var failed by remember(address) { mutableStateOf(false) }
+    val player = remember(address) {
+        // Patient: the link may need a minute to come back after a drop.
+        val source = DefaultHttpDataSource.Factory().setReadTimeoutMs(90_000)
+        ExoPlayer.Builder(context).setMediaSourceFactory(DefaultMediaSourceFactory(source))
+            .setAudioAttributes(AudioAttributes.DEFAULT, true).setHandleAudioBecomingNoisy(true).build().apply {
+                addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) { failed = true }
+                })
+                setMediaItem(MediaItem.fromUri(address))
+                prepare()
+                playWhenReady = true
+            }
+    }
+    DisposableEffect(player) { onDispose { player.release() } }
+    LifecycleStartEffect(player) { onStopOrDispose { player.pause() } }
+    Box(modifier, Alignment.Center) {
+        AndroidView({ PlayerView(it).apply { this.player = player; keepScreenOn = true } }, Modifier.fillMaxSize())
+        if (failed) Text("This phone cannot play this video. You can still download it.", Modifier.background(Color.Black).padding(24.dp))
     }
 }

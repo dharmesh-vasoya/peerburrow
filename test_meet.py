@@ -21,6 +21,7 @@ from mqtt import packet, split_packets
 from secure import Rejected
 from session import Problem, Session
 from test_punch import pub, until, watch_threads
+from test_vault import FakeKeyring
 
 PASSWORD = "correct horse"
 
@@ -92,6 +93,7 @@ class WakeTest(unittest.TestCase):
         with socket.create_server(("127.0.0.1", 0)) as closed:
             dead = closed.getsockname()  # the first server is down: the second must do
         self.brokers = [dead, self.server.address]
+        self.keyring = {}
         self.homes, self.apps = [], []
         for name in ("here", "there"):
             temporary = tempfile.TemporaryDirectory()
@@ -106,7 +108,7 @@ class WakeTest(unittest.TestCase):
         self.addCleanup(lambda: [app.shut_down() for app in self.apps])
 
     def app(self, home):
-        return Session(home / "keys", stun=[], brokers=self.brokers, tls=False)
+        return Session(home / "keys", stun=[], brokers=self.brokers, tls=False, vault=lambda: FakeKeyring(self.keyring))
 
     def allow(self):
         there = self.apps[1]
@@ -129,6 +131,70 @@ class WakeTest(unittest.TestCase):
         self.assertFalse(there.woken)
         # connected: no reason to stay on the helper servers
         self.assertTrue(until(lambda: not self.server.clients))
+
+    def remembered(self):
+        return self.apps[0].wake_settings()["remembered"]
+
+    def test_saved_password(self):
+        self.allow()
+        here, there = self.apps
+        here.connect("there")                                  # nothing saved: it only calls
+        self.assertTrue(until(lambda: here.phase == "calling"))
+        self.assertFalse(here.state()["wake_sent"])
+        here.wake_now(PASSWORD, True)
+        self.assertTrue(self.connected())
+        self.assertTrue(until(lambda: self.remembered() == ["there"]))
+        kept = (here.home / "settings.json").read_text()
+        key = password_key(PASSWORD, pub(there.identity)).hex()
+        self.assertFalse(PASSWORD in kept or key in kept)
+        self.assertFalse(PASSWORD in self.said(here))
+        here.disconnect()
+        self.assertTrue(until(lambda: there.phase == "ended"))
+        # the next time, also after a restart, one press is enough
+        here.shut_down()
+        here = self.apps[0] = self.app(self.homes[0])
+        here.connect("there")
+        self.assertTrue(self.connected())
+        self.assertTrue(here.state()["saved_key_used"] and there.woken)
+        here.disconnect()
+        self.assertTrue(until(lambda: there.phase == "ended"))
+        # deleted: back to only calling
+        here.forget_wake_password("there")
+        self.assertEqual(self.remembered(), [])
+        here.connect("there")
+        self.assertTrue(until(lambda: here.phase == "calling"))
+        self.assertFalse(here.state()["wake_sent"])
+
+    def test_password_is_saved_only_if_wanted_and_right(self):
+        self.allow()
+        here, there = self.apps
+        here.connect("there")
+        self.assertTrue(until(lambda: here.phase == "calling"))
+        here.wake_now("not the password", True)
+        self.assertTrue(until(lambda: "wrong wake password" in self.said(there)))
+        here.disconnect()
+        here.connect("there")
+        self.assertTrue(until(lambda: here.phase == "calling"))
+        here.wake_now(PASSWORD)
+        self.assertTrue(self.connected())
+        time.sleep(0.3)
+        self.assertEqual(self.remembered(), [])
+
+    def test_saved_password_is_for_one_key_only(self):
+        here, there = self.apps
+        here._save_key("there", b"k" * 32)
+        public = pub(there.identity).hex()
+        self.assertEqual(here._saved_key("there", public), b"k" * 32)
+        self.assertIsNone(here._saved_key("there", "00" * 32))  # paired again with another key
+        self.assertEqual(self.remembered(), [])
+        here._save_key("there", b"k" * 32)
+        self.keyring["key"] = b"A" * 43 + b"="                  # the keyring was emptied
+        here.vault.key = None
+        self.assertIsNone(here._saved_key("there", public))
+        self.assertIn("type it again", self.said(here))
+        here._save_key("there", b"k" * 32)
+        here.forget("there")
+        self.assertEqual(self.remembered(), [])
 
     def test_wake_with_password(self):
         here, there = self.apps
@@ -174,7 +240,7 @@ class WakeTest(unittest.TestCase):
 
     def test_off_by_default_and_silent(self):
         here, there = self.apps
-        self.assertEqual(there.wake_settings(), {"password_set": False, "folder": "", "devices": []})
+        self.assertEqual(there.wake_settings(), {"password_set": False, "folder": "", "devices": [], "remembered": []})
         self.assertRaises(Problem, there.allow_wake, "here", True)
         self.assertRaises(Problem, there.set_wake_password, "short")
         self.assertRaises(Problem, there.set_wake_password, PASSWORD, str(pathlib.Path.home()))

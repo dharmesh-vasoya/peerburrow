@@ -11,6 +11,7 @@ import unittest
 
 import streams as streams_module
 from streams import ARRIVED, END, OFFERS, OPEN, RESET, SEGMENT, Streams
+from version import VERSION
 from test_punch import Connected, Net, until
 
 
@@ -23,6 +24,13 @@ class LocalServer:
         self.data = os.urandom(3_000_000)
         self.connections = 0
         threading.Thread(target=self.accept, daemon=True).start()
+
+    def stop(self):
+        try:  # on Linux close() alone lets one more visitor in while accept() waits
+            self.listener.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.listener.close()
 
     def accept(self):
         while True:
@@ -38,7 +46,9 @@ class LocalServer:
             with sock:
                 line = b""
                 while not line.endswith(b"\n"):
-                    line += sock.recv(1)
+                    if not (new := sock.recv(1)):
+                        return  # the visitor left without a word
+                    line += new
                 if line.startswith(b"GET"):
                     sock.sendall(self.data[:int(line[4:])])
                 while line.startswith(b"ECHO") and (new := sock.recv(65536)):
@@ -52,7 +62,7 @@ class StreamsTest(Connected):
         self.net = Net(**net)
         one, two = self.pair(self.net)
         self.server = LocalServer(family)
-        self.addCleanup(self.server.listener.close)
+        self.addCleanup(self.server.stop)
         self.events = []
         self.here = Streams(one.link, lambda *e: self.events.append(e))
         self.there = Streams(two.link, lambda *e: self.events.append(e))
@@ -146,9 +156,17 @@ class StreamsTest(Connected):
         self.tunnel()
         self.assertTrue(until(lambda: ("offers", {self.server.port: "Website"}) in self.events, 7))
 
+    def test_versions(self):
+        self.tunnel(offer=False)
+        self.assertTrue(until(lambda: self.events.count(("version", VERSION)) == 2, 7))
+        for body, shown in ((b"", "older than 1.3"), (b"2.10", "2.10"), (b"1.4\x1b[2J", "older than 1.3"),
+                            (b"9" * 500, "older than 1.3"), ("1.\u0663".encode(), "older than 1.3")):
+            self.here._their_version(body)
+            self.assertEqual(self.here.version, shown)
+
     def test_nothing_listens(self):
         self.tunnel()
-        self.server.listener.close()
+        self.server.stop()
         with self.visit() as sock:
             self.assertEqual(self.read_end(sock), b"")
         self.assertTrue(any("nothing answers" in str(value) for _, value in self.events))

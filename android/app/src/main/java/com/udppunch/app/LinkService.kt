@@ -69,7 +69,7 @@ class LinkService : Service() {
     }
 
     private fun notification(text: String): Notification =
-        Notification.Builder(this, "link").setSmallIcon(R.drawable.ic_link).setContentTitle("UDP Punch")
+        Notification.Builder(this, "link").setSmallIcon(R.drawable.ic_link).setContentTitle("PeerBurrow")
             .setContentText(text).setOngoing(true).setOnlyAlertOnce(true)
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
             .build()

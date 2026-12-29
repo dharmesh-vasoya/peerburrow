@@ -114,10 +114,17 @@ class SessionTest(unittest.TestCase):
             urllib.request.urlopen(local, timeout=5)
         self.assertTrue(any("REFUSED: one tried" in e["text"] for e in two.log), two.log)
         self.assertTrue(until(lambda: one.offers == {}, 8))
+        two.allow_web_all(port, True)                                # all paired devices
+        self.assertTrue(until(lambda: one.offers == {port: "My site"}, 8))
+        self.assertEqual(two._offers_for("stranger"), {})
+        two.allow_web_all(port, False)
+        self.assertTrue(until(lambda: one.offers == {}, 8))
         two.allow_web(port, "one", True)
+        two.allow_web_all(port, True)
         two.disconnect()
         two.forget("one")
         self.assertEqual(two.web_servers()[0]["devices"], [])
+        self.assertEqual(two._offers_for("one"), {})                 # forgotten: "all" is not for it any more
         two.remove_web_server(port)
         self.assertEqual(two.web_servers(), [])
 

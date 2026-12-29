@@ -14,11 +14,14 @@ import threading
 import time
 
 from files import RECEIVED, Files, Interrupted, NoAnswer, TransferError, clean, why_not_share
-from keys import NAME, load_identity, load_peers, load_settings, save_peers, save_settings
+from keys import NAME, change_settings, load_identity, load_peers, load_settings, save_peers
 from link import STUN_SERVERS, Link, local_addresses, main_address, resolve
+from media import MediaServer, MediaShare
 from meet import BROKERS, MIN_PASSWORD, Meet, password_key, wake_proof
 from previews import NoPreview, Previews, Stale, media_kind
 from streams import MAX_OFFERS, Streams
+from vault import VaultProblem, system_vault
+from version import VERSION
 from secure import Rejected, read_code, safety_number
 
 # First time:  idle -> preparing -> code -> confirm -> connecting -> connected
@@ -42,8 +45,10 @@ def where(ip):
 
 
 class Session:
-    def __init__(self, home, make_files=None, stun=STUN_SERVERS, find_lan=local_addresses, brokers=BROKERS, tls=True):
+    def __init__(self, home, make_files=None, stun=STUN_SERVERS, find_lan=local_addresses, brokers=BROKERS, tls=True, vault=system_vault):
         self.home = pathlib.Path(home)
+        self.closing, self._watching = False, threading.Lock()
+        self.vault = vault()  # encrypts saved wake passwords; None: they cannot be saved
         self.identity = load_identity(self.home)
         self.make_files, self.stun, self.find_lan = make_files or self._folder_files, stun, find_lan
         # Never call into the link while holding this: its thread calls us back.
@@ -66,7 +71,9 @@ class Session:
         self.previews, self.preview_bytes = collections.OrderedDict(), 0  # (file, big) -> JPEG or b""
         self._wanted, self._want, self.previews_work = {}, threading.Event(), True
         self._pending = None
+        self.their_version, self.player = "", None
         self.offers, self.opened = {}, {}  # web servers of the peer: port -> name, port -> address
+        self._remember, self.saved_key_used = False, False
         self.paired, self.woken, self._wake_key, self._offer = False, False, None, None
 
     # ---------------------------------------------------------- what to draw
@@ -82,7 +89,10 @@ class Session:
                 "downloads": [{"name": name, **what} for name, what in self.downloads.items()],
                 "offers": [{"port": port, "name": name, "url": self.opened.get(port, "")}
                            for port, name in sorted(self.offers.items())],
+                "version": VERSION, "their_version": self.their_version,
+                "other_version": self.their_version not in ("", VERSION),
                 "previews_work": self.previews_work, "wake_sent": self._wake_key is not None,
+                "saved_key_used": self.saved_key_used, "can_remember": self.vault is not None,
                 "remote_version": self.remote_version, "log": list(self.log),
             }
 
@@ -125,23 +135,25 @@ class Session:
     # ------------------------------------------------------------ web servers
 
     def web_servers(self):
-        """Ours: [{"port", "name", "devices"}]. Nobody may use one until allowed."""
+        """Ours: [{"port", "name", "devices"}], and "all": True if every paired device may use it.
+        Nobody may use one until allowed."""
         return load_settings(self.home).get("web", [])
 
     def web_servers_json(self):
         return json.dumps(self.web_servers())
 
     def _save_web(self, servers):
-        settings = load_settings(self.home)
-        settings["web"] = servers
-        save_settings(self.home, settings)
+        with change_settings(self.home) as settings:
+            settings["web"] = servers
         with self.lock:
             link, device = self.link, self.device
         if link and link.streams:
             link.streams.set_offers(self._offers_for(device))
 
     def _offers_for(self, device):
-        return {server["port"]: server["name"] for server in self.web_servers() if device in server["devices"]}
+        paired = device in load_peers(self.home)
+        return {server["port"]: server["name"] for server in self.web_servers()
+                if paired and (server.get("all") or device in server["devices"])}
 
     def add_web_server(self, name, port):
         """A web server that already runs on this device."""
@@ -174,6 +186,16 @@ class Session:
                 self._note(f"{device} {'may' if allowed else 'may not'} use our web server {server['name']} "
                            f"(port {port})")
 
+    def allow_web_all(self, port, allowed):
+        """Every paired device, also those paired later. Never anybody else."""
+        servers = self.web_servers()
+        for server in servers:
+            if server["port"] == port:
+                server["all"] = bool(allowed)
+                self._save_web(servers)
+                self._note(f"{'All paired devices' if allowed else 'Only the chosen devices'} may use our web server "
+                           f"{server['name']} (port {port})")
+
     def open_web(self, port):
         """Makes a web server of the peer reachable on this computer. Returns its address here."""
         with self.lock:
@@ -197,44 +219,49 @@ class Session:
         """Who may connect while nobody is here. Empty by default."""
         wake = load_settings(self.home).get("wake", {})
         return {"password_set": bool(wake.get("key")), "folder": wake.get("folder", ""),
-                "devices": wake.get("devices", [])}
+                "devices": wake.get("devices", []),
+                "remembered": sorted(load_settings(self.home).get("remembered", {}))}
 
     def wake_settings_json(self):
         return json.dumps(self.wake_settings())
 
     def set_wake_password(self, password, folder=None):
         """An empty password turns remote wake off for all devices."""
-        settings = load_settings(self.home)
         if not password:
-            settings.pop("wake", None)
+            with change_settings(self.home) as settings:
+                settings.pop("wake", None)
             self._note("Remote wake is off")
         else:
             if len(password) < MIN_PASSWORD:
                 raise Problem(f"The password needs at least {MIN_PASSWORD} characters.")
             self.make_files(folder, "check", lambda *_: None)  # refuses a bad folder now, not later
-            old = settings.get("wake", {})
-            public = self.identity.public_key().public_bytes_raw()
-            settings["wake"] = {"key": password_key(password, public).hex(), "folder": folder or "",
-                                "devices": old.get("devices", [])}
+            key = password_key(password, self.identity.public_key().public_bytes_raw()).hex()
+            with change_settings(self.home) as settings:
+                settings["wake"] = {"key": key, "folder": folder or "",
+                                    "devices": settings.get("wake", {}).get("devices", [])}
             self._note("Remote wake password set")
-        save_settings(self.home, settings)
         self._watch()
 
     def allow_wake(self, device, allowed):
-        settings = load_settings(self.home)
-        wake = settings.get("wake")
-        if allowed and not wake:
-            raise Problem("Set a wake password first.")
-        if allowed and device not in load_peers(self.home):
-            raise Problem("Only a paired device can be allowed.")
+        with change_settings(self.home) as settings:
+            wake = settings.get("wake")
+            if allowed and not wake:
+                raise Problem("Set a wake password first.")
+            if allowed and device not in load_peers(self.home):
+                raise Problem("Only a paired device can be allowed.")
+            if wake:
+                wake["devices"] = sorted(set(wake["devices"]) - {device} | ({device} if allowed else set()))
         if wake:
-            wake["devices"] = sorted(set(wake["devices"]) - {device} | ({device} if allowed else set()))
-            save_settings(self.home, settings)
             self._note(f"{device} {'may' if allowed else 'may not'} wake this device")
         self._watch()
 
     def _watch(self):
         """Uses the helper servers only while there is a reason to."""
+        with self._watching:
+            if not self.closing:
+                self._watch_now()
+
+    def _watch_now(self):
         peers, names = load_peers(self.home), set()
         wake = self.wake_settings()
         if wake["password_set"]:
@@ -307,7 +334,12 @@ class Session:
         if device not in peers:
             raise Problem("This device is not paired yet.")
         key = password_key(password, bytes.fromhex(peers[device])) if password else None
-        self.begin(device, folder, lan, paired=True, wake_key=key)
+        saved = None if key else self._saved_key(device, peers[device])
+        self.begin(device, folder, lan, paired=True, wake_key=key or saved)
+        if saved:
+            with self.lock:
+                self.saved_key_used = True
+            self._note(f"Using the saved wake password of {device}")
 
     def begin(self, device, folder=None, lan=True, paired=False, wake_key=None, offer=None):
         """The first connection, with codes. For paired devices: connect()."""
@@ -339,7 +371,7 @@ class Session:
             sock.bind(("0.0.0.0", 0))
             link = Link(sock, self.identity, resolve(self.stun), self.find_lan() if lan else [], on_event,
                         files, main_address if lan else lambda: [])
-            Streams(link, on_event)
+            Streams(link, on_event).media = MediaShare(files, on_event)
             Previews(files)
             code, addresses = link.gather()
         except OSError as error:
@@ -464,8 +496,40 @@ class Session:
             self.messages.append({"mine": True, "text": text, "time": time.strftime("%H:%M")})
             del self.messages[:-500]
 
-    def wake_now(self, password):
-        """While calling: nobody is there, so wake the device with its password."""
+    # What is saved is the key made from the password, not the password. It wakes
+    # only that one device, and only together with the secret key of this one.
+
+    def _saved_key(self, device, public):
+        text = load_settings(self.home).get("remembered", {}).get(device)
+        if not text or not self.vault:
+            return None
+        try:
+            return self.vault.unprotect(text, f"wake {device} {public}".encode())
+        except (VaultProblem, ValueError):
+            self._note(f"The saved wake password of {device} cannot be opened any more, type it again")
+            self.forget_wake_password(device)
+            return None
+
+    def _save_key(self, device, key):
+        try:
+            public = load_peers(self.home)[device]
+            text = self.vault.protect(key, f"wake {device} {public}".encode())
+        except (VaultProblem, KeyError) as problem:
+            self._note(f"The wake password was not saved: {problem}")
+            return
+        with change_settings(self.home) as settings:
+            settings.setdefault("remembered", {})[device] = text
+        self._note(f"Wake password of {device} saved, encrypted")
+
+    def forget_wake_password(self, device):
+        with change_settings(self.home) as settings:
+            known = settings.get("remembered", {}).pop(device, None)
+        if known:
+            self._note(f"Saved wake password of {device} deleted")
+
+    def wake_now(self, password, remember=False):
+        """While calling: nobody is there, so wake the device with its password.
+        remember: save it, encrypted, once it has worked."""
         with self.lock:
             device, calling = self.device, self.phase == "calling"
             if not calling:
@@ -476,7 +540,7 @@ class Session:
             raise Problem("Type the wake password that was set on the other device.")
         key = password_key(password, bytes.fromhex(load_peers(self.home)[device]))
         with self.lock:
-            self._wake_key = key
+            self._wake_key, self._remember = key, bool(remember and self.vault)
         self._note(f"Waking {device}")
 
     def preview(self, name, big=False):
@@ -494,6 +558,20 @@ class Session:
             self._wanted[key] = time.monotonic()
         self._want.set()
         return None
+
+    def play(self, name):
+        """The address where a player on this device finds a video of the peer."""
+        with self.lock:
+            file, link = self._remote_by_name.get(name), self.link
+            if self.phase not in LIVE or not file:
+                raise Problem("This video is not there any more.")
+            if media_kind(name) != "video":
+                raise Problem("This is not a video.")
+            if not self.their_version or self.their_version.startswith("older"):
+                raise Problem(f"To play videos, {self.device} needs version 1.3 or newer. You can download it.")
+            if not self.player:
+                self.player = MediaServer(link.files, link.streams)
+            return self.player.address(file)
 
     def refresh(self):
         """Asks for the other side's list of files."""
@@ -535,7 +613,9 @@ class Session:
     def shut_down(self):
         """The app is closing."""
         self.disconnect()
-        self.meet.watch({})
+        with self._watching:
+            self.closing = True
+            self.meet.watch({})
 
     def back_to_start(self):
         with self.lock:
@@ -547,6 +627,7 @@ class Session:
             if self.device == device and self.phase not in REST:
                 raise Problem("Disconnect first.")
         self.allow_wake(device, False)
+        self.forget_wake_password(device)
         for server in self.web_servers():
             if device in server["devices"]:
                 self.allow_web(server["port"], device, False)
@@ -654,6 +735,10 @@ class Session:
                 self.peer = f"{ip}:{port} ({where(ip)})"
                 word = "Connected to" if kind == "connected" else "Reconnected to"
                 self._note(f"{word} {self.device} at {self.peer}, encrypted")
+                if self._remember:
+                    self._remember = False
+                    # Not here: the system may take its time or ask the person.
+                    threading.Thread(target=self._save_key, args=(self.device, self._wake_key), daemon=True).start()
                 if kind == "connected":
                     self.link.streams.set_offers(self._offers_for(self.device))
                     for job in ("count", "list", "resume"):
@@ -667,12 +752,19 @@ class Session:
                 self.code, self.new_code = value, True
                 self._note(f"Our address changed, telling {self.device} through the helper servers")
             elif kind == "closed":
+                if self.player:
+                    self.player.close()
+                    self.player = None
                 if self.phase != "ended":
                     self.phase, self.reason, self.peer = "ended", value, ""
                     self._note(f"Ended: {value}")
                     if self.device:
                         self._note(f"{self.device} has no access now")
                     threading.Thread(target=self._watch, daemon=True).start()
+            elif kind == "version":
+                self.their_version = value
+                self._note(f"{self.device} has version {value}" + ("" if value == VERSION else
+                           f", this device has {VERSION}. Update the older one to use everything."))
             elif kind == "offers":
                 for port in value.keys() - self.offers.keys():
                     self._note(f"{self.device} offers us its web server {value[port]} (port {port})")

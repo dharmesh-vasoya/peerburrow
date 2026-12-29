@@ -12,12 +12,15 @@ import collections
 import errno
 import json
 import random
+import re
 import selectors
 import socket
 import struct
 import sys
 import threading
 import time
+
+from version import VERSION
 
 OPEN, SEGMENT, ARRIVED, RESET, ASK, OFFERS = 10, 11, 12, 13, 14, 15
 KINDS = (OPEN, SEGMENT, ARRIVED, RESET, ASK, OFFERS)
@@ -64,6 +67,7 @@ class Streams:
         self.link, self.on_event = link, on_event
         self.offers = {}        # port -> name, for this peer only
         self.streams, self.gone = {}, {}
+        self.media = None       # MediaShare: answers streams to port 0, which no real server has
         self.listeners = {}     # port of the peer -> listening socket
         self.inbox, self.notes = collections.deque(), collections.deque()
         self.selector = selectors.DefaultSelector()
@@ -77,6 +81,7 @@ class Streams:
         self.round_trip, self.jitter, self.last_cut, self.patience = 0.1, 0.05, 0.0, 1
         self.next_ask, self.answered, self.told = 0.0, False, {}
         self.paused = False
+        self.version = None  # of the peer's app
         link.streams = self
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
@@ -128,6 +133,12 @@ class Streams:
         self.listeners[port] = sock
         self._later(self.selector.register, sock, selectors.EVENT_READ, port)
         return sock.getsockname()[1]
+
+    def connect(self, port):
+        """A socket to a port of the peer, for our own use. Closed at once if it cannot be."""
+        ours, inner = socket.socketpair()
+        self._later(self._begin, inner, port)
+        return ours
 
     # ------------------------------------------------------------------ the loop
 
@@ -197,11 +208,14 @@ class Streams:
             sock = listener.accept()[0]
         except OSError:
             return
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self._begin(sock, port)
+
+    def _begin(self, sock, port):
         if len(self.streams) >= MAX_STREAMS or self.link.state not in ("connected", "reconnecting"):
             sock.close()
             return
         sock.setblocking(False)
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.number = (self.number & 0x80000000) | (self.number + 1 & 0x7FFFFFFF)
         stream = Stream(self.number, sock, port, True)
         stream.ready, stream.born = True, time.monotonic()
@@ -309,6 +323,7 @@ class Streams:
 
     def _packet(self, kind, body):
         if kind == ASK:
+            self._their_version(body)
             names = [[name, port] for port, name in sorted(self.offers.items())[:MAX_OFFERS]]
             self._send(OFFERS, json.dumps(names, ensure_ascii=False).encode())
         elif kind == OFFERS:
@@ -332,6 +347,13 @@ class Streams:
             elif kind == ARRIVED and len(body) >= 21 and (len(body) - 21) % 16 == 0:
                 self._arrived(stream, body)
 
+    def _their_version(self, body):
+        text = body[:16].decode("ascii", "replace")
+        version = text if re.fullmatch(r"\d{1,4}(\.\d{1,4}){1,2}", text, re.ASCII) else "older than 1.3"
+        if version != self.version:
+            self.version = version
+            self.on_event("version", version)
+
     def _their_offers(self, body):
         try:
             offers = {}
@@ -347,7 +369,7 @@ class Streams:
     def _set_offers(self, offers):
         self.offers = offers
         for stream in list(self.streams.values()):
-            if not stream.ours and stream.port not in offers:
+            if not stream.ours and stream.port and stream.port not in offers:
                 self._abort(stream)
 
     def _opened(self, number, stream, body):
@@ -360,6 +382,13 @@ class Streams:
         port = struct.unpack("!H", body[4:])[0]
         if bool(number & 0x80000000) == bool(self.link.initiator):
             return  # a number only we may give out
+        if port == 0 and self.media and len(self.streams) < MAX_STREAMS:
+            stream = self.streams[number] = Stream(number, None, port, False)
+            stream.sock, theirs = socket.socketpair()
+            stream.sock.setblocking(False)
+            stream.ready = stream.dirty = True
+            self.media.serve(theirs)
+            return
         if port not in self.offers or len(self.streams) >= MAX_STREAMS:
             if port not in self.offers:
                 self._tell_once(("refused", port), "log",
@@ -483,7 +512,7 @@ class Streams:
     def _timers(self, now):
         if now >= self.next_ask:
             self.next_ask = now + (ASK_EVERY if self.answered else 1)
-            self._send(ASK, b"")
+            self._send(ASK, VERSION.encode())  # apps before 1.3 sent nothing here
         late = max(0.15, self.round_trip + 4 * self.jitter) * self.patience
         timed_out = False
         for stream in list(self.streams.values()):

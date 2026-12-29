@@ -161,6 +161,14 @@ class Share:
         with self.open(name) as file:
             return make_preview(file, big) if self.same(file, size, changed) else b""
 
+    def open_whole(self, name, size, changed):
+        """A listed file for somebody who reads it alone, or None if it changed."""
+        file = self.open(name)
+        if self.same(file, size, changed):
+            return file
+        file.close()
+        return None
+
     def same(self, file, size, changed):
         info = os.fstat(file.fileno())
         return (info.st_size, info.st_mtime_ns) == (size, changed)
