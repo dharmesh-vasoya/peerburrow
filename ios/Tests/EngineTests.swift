@@ -57,7 +57,8 @@ final class EngineTests: XCTestCase {
         await problem("This folder is no longer available. Choose it again.") {
             try await self.bridge.call("begin", ["other", "bm90IGEgYm9va21hcms="])
         }
-        XCTAssertEqual(try json(await bridge.call("devices_json", [])) as? [String], [])
+        let nobody = try await read("devices_json") as? [String]
+        XCTAssertEqual(nobody, [])
 
         let token = try SharedFolder.token(for: ours)
         XCTAssertEqual(SharedFolder.label(token), "Our photos")
@@ -79,7 +80,7 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(label, "Our photos")
 
         // A download lands in the folder that the Files app shows.
-        try await until("their list") { (try self.json(await self.bridge.call("remote_files_json", [])) as? [Any])?.count == 2 }
+        try await until("their list") { (try await self.read("remote_files_json") as? [Any])?.count == 2 }
         _ = try await bridge.call("get", ["big.bin"])
         try await until("the download") {
             (try await self.state()["downloads"] as? [[String: Any]])?.first?["status"] as? String == "saved"
@@ -102,7 +103,8 @@ final class EngineTests: XCTestCase {
         XCTAssertFalse(PythonBridge.isPreview(try Data(contentsOf: ours.appendingPathComponent("tall.png"))))
 
         // We play their video through 127.0.0.1, which App Transport Security has to allow.
-        let address = try XCTUnwrap(json(await bridge.call("play", ["film.mp4"])) as? String)
+        let played = try await read("play", ["film.mp4"]) as? String
+        let address = try XCTUnwrap(played)
         XCTAssertTrue(address.hasPrefix("http://127.0.0.1:"))
         var request = URLRequest(url: try XCTUnwrap(URL(string: address)))
         request.setValue("bytes=10-109", forHTTPHeaderField: "Range")
@@ -119,7 +121,8 @@ final class EngineTests: XCTestCase {
         let reason = try await other(read: "reason") as? String
         XCTAssertEqual(reason, "the other side left")
         _ = try await Python.run("resume")
-        XCTAssertEqual(try json(await bridge.call("devices_json", [])) as? [String], ["other"])
+        let paired = try await read("devices_json") as? [String]
+        XCTAssertEqual(paired, ["other"])
         _ = try await bridge.call("forget", ["other"])
         _ = try await bridge.call("back_to_start", [])
     }
@@ -130,8 +133,13 @@ final class EngineTests: XCTestCase {
         try JSONSerialization.jsonObject(with: Data(text.utf8), options: .fragmentsAllowed)
     }
 
+    private func read(_ method: String, _ arguments: [Any] = []) async throws -> Any {
+        try json(await bridge.call(method, arguments))
+    }
+
     private func state() async throws -> [String: Any] {
-        try XCTUnwrap(json(await bridge.call("state_json", [])) as? [String: Any])
+        let state = try await read("state_json") as? [String: Any]
+        return try XCTUnwrap(state)
     }
 
     @discardableResult
