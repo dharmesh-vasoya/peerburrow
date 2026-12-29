@@ -19,7 +19,7 @@ struct LiveView: View {
             place("Files", "folder") { FilesView() }
             place("Chat", "bubble.left.and.bubble.right") { ChatView() }
             place("Web", "globe") { WebView() }
-            place("Log", "list.bullet") { List { LogLines(log: state.log).listRowBackground(Color.card) }.listStyle(.plain).ownPage() }
+            place("Log", "list.bullet") { ScrollView { LogLines(log: state.log).padding(16) }.ownPage() }
         }
     }
 

@@ -30,7 +30,6 @@ struct RootView: View {
                 }
             }
         }
-        .foregroundColor(.ink)
         .fullScreenCover(isPresented: Binding { model.opened != nil } set: { if !$0 { model.opened = nil } }) {
             ViewerView(photos: model.photos, name: model.opened ?? "")
         }
@@ -71,7 +70,7 @@ private struct LinkBar: ViewModifier {
     func body(content: Content) -> some View {
         content.navigationBarTitleDisplayMode(.inline).toolbar {
             ToolbarItem(placement: .principal) {
-                VStack(spacing: 1) {
+                VStack(alignment: .leading, spacing: 1) {
                     Text(model.state.resting ? "PeerBurrow" : model.state.device).font(.headline).lineLimit(1)
                     StatusLine().font(.caption)
                 }
@@ -102,6 +101,9 @@ struct LogLines: View {
     let log: [Entry]
 
     var body: some View {
-        ForEach(Array(log.enumerated().reversed()), id: \.offset) { LogLine(entry: $0.element) }
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(log.enumerated().reversed()), id: \.offset) { LogLine(entry: $0.element) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

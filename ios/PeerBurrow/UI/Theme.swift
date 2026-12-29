@@ -39,7 +39,7 @@ struct MainButton: ButtonStyle {
 extension View {
     /// A list or form on our background, with what went wrong on top.
     func ownPage() -> some View {
-        scrollContentBackground(.hidden).background(Color.page).scrollDismissesKeyboard(.interactively).modifier(ProblemOnTop())
+        scrollContentBackground(.hidden).background(Color.page).scrollDismissesKeyboard(.immediately).modifier(ProblemOnTop())
     }
 
     /// For codes and names: nothing may change what was typed.

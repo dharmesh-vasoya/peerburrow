@@ -55,7 +55,7 @@ struct HomeView: View {
             .headerProminence(.increased)
 
             Section {
-                LogLines(log: state.log.suffix(40)).listRowSeparator(.hidden)
+                LogLines(log: state.log.suffix(40))
             } header: {
                 VStack(alignment: .leading, spacing: 16) {
                     Text("Version \(state.version)").font(.footnote).foregroundColor(.faint)

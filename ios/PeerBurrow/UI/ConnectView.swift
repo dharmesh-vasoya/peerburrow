@@ -18,7 +18,7 @@ struct BusyView: View {
                     Button("Nobody there? Wake it") { asking = true }
                 }
             }
-            Section { LogLines(log: state.log.suffix(8)).listRowSeparator(.hidden) }
+            Section { LogLines(log: state.log.suffix(8)) }
         }
         .ownPage().sheet(isPresented: $asking) { WakeDialog(device: state.device) }
     }

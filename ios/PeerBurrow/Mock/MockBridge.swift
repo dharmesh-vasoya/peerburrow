@@ -1,9 +1,7 @@
 import Foundation
 
 func makeBridge() -> EngineBridge {
-    // Tests begin with an app that was never used, or with a folder chosen.
-    if CommandLine.arguments.contains("-new") { UserDefaults.standard.removeObject(forKey: "folder") }
-    if CommandLine.arguments.contains("-shared") { UserDefaults.standard.set("Holiday pictures", forKey: "folder") }
+    UserDefaults.standard.set(CommandLine.arguments.contains("-shared") ? "Holiday pictures" : "", forKey: "folder")
     return MockBridge()
 }
 
@@ -74,7 +72,7 @@ actor MockBridge: EngineBridge {
             note("Waking \(state["device"] ?? "")")
             if text == "open sesame" {
                 if arguments.last as? Bool == true, let device = state["device"] as? String { remember(device, true) }
-                later(1.5) { $0.connecting() }
+                later(5) { $0.connecting() }
             }
         case "disconnect":
             run += 1
@@ -154,7 +152,7 @@ actor MockBridge: EngineBridge {
             later(4) { mock in
                 mock.state["phase"] = "reconnecting"
                 mock.note("Link to \(device) lost, trying again for a minute. Messages wait, downloads pause.")
-                mock.later(5) { $0.state["phase"] = "connected" }
+                mock.later(8) { $0.state["phase"] = "connected" }
             }
         }
     }

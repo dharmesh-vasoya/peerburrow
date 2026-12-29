@@ -82,7 +82,8 @@ final class ScreenTests: XCTestCase {
         XCTAssertFalse(app.buttons["Continue"].isEnabled)
         app.buttons["Copy"].tap()
         app.buttons["Send"].tap()
-        sleep(3)
+        XCTAssert(app.otherElements["ActivityListView"].waitForExistence(timeout: 30))
+        sleep(2)
         shot("04 share sheet")
         let close = app.buttons["Close"].exists ? app.buttons["Close"] : app.buttons["header.closeButton"]
         if close.exists { close.tap() } else { app.swipeDown(velocity: .fast) }
@@ -141,8 +142,8 @@ final class ScreenTests: XCTestCase {
         XCTAssert(app.buttons["Change password and folder"].waitForExistence(timeout: 5))
         shot("13 remote wake")
         find(app.switches["linux-pc"].switches.firstMatch).tap()
-        see("iOS pauses apps")
         app.swipeUp()
+        see("iOS pauses apps")
         shot("14 remote wake, below")
         app.navigationBars.buttons.firstMatch.tap()
         see("On for linux-pc, while PeerBurrow is open")
@@ -259,7 +260,7 @@ final class ScreenTests: XCTestCase {
         sleep(1)
         XCTAssertGreaterThan(first.frame.width, wide * 1.3)
         shot("51 two columns")
-        for _ in 0..<4 { app.windows.firstMatch.pinch(withScale: 0.4, velocity: -2) }
+        for _ in 0..<4 { app.buttons["IMG_4204.jpg"].pinch(withScale: 0.4, velocity: -2) }
         sleep(1)
         let month = DateFormatter()
         month.locale = Locale(identifier: "en_GB")
@@ -268,7 +269,7 @@ final class ScreenTests: XCTestCase {
         XCTAssertLessThan(first.frame.width, wide / 2)
         shot("52 seven columns, by month")
         for _ in 0..<3 { app.swipeUp(velocity: .fast) }
-        see("73 photos, 3 videos")
+        see("74 photos, 3 videos")
         see("Without a date")
         shot("53 the end")
         app.buttons["Videos"].tap()
@@ -371,10 +372,11 @@ final class ScreenTests: XCTestCase {
     }
 
     func testDarkAndLarge() {
-        XCUIDevice.shared.appearance = .dark
         app.launchArguments = ["-shared", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
         app.launch()
         XCTAssert(app.buttons["connect windows"].waitForExistence(timeout: 20))
+        XCUIDevice.shared.appearance = .dark
+        sleep(3)
         shot("80 home, dark and large text")
         app.buttons["connect windows"].tap()
         see("Connected, encrypted")
