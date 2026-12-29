@@ -2,6 +2,9 @@ import Foundation
 import ImageIO
 import UIKit
 
+/// For the screens, which do not know what is behind the bridge.
+func makeBridge() -> EngineBridge { PythonBridge() }
+
 /// The one running engine: the Python files that all apps share, inside this app.
 final class PythonBridge: EngineBridge {
     /// Python can start only once in a program, so this is shared by all bridges.

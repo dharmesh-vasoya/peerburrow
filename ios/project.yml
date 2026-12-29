@@ -20,7 +20,6 @@ targets:
         excludes: ["*.py"]
       - path: PeerBurrow/UI
         optional: true
-      - path: PeerBurrow/Icon
     dependencies:
       - framework: Parts/Python.xcframework
         embed: true

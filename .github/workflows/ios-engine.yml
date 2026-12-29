@@ -24,14 +24,17 @@ jobs:
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
       - name: Python for iOS
         run: ios/get-parts.sh
-      - name: An empty screen, where the real ones are not there yet
+      - name: The screens, from their own branch while they are not in this one
         run: |
           [ -d ios/PeerBurrow/UI ] && exit 0
-          mkdir ios/PeerBurrow/UI
-          cat > ios/PeerBurrow/UI/App.swift <<'SWIFT'
-          import SwiftUI
-          @main struct EmptyApp: App { var body: some Scene { WindowGroup { Text("PeerBurrow engine") } } }
-          SWIFT
+          if git fetch --depth 1 origin ios-ui; then
+            git log -1 --format='Screens of commit %H' FETCH_HEAD
+            git restore --source FETCH_HEAD -- ios/PeerBurrow/UI
+          else
+            mkdir ios/PeerBurrow/UI
+            printf '%s\n' 'import SwiftUI' '@main struct EmptyApp: App { var body: some Scene { WindowGroup { Text("Engine only") } } }' \
+              > ios/PeerBurrow/UI/App.swift
+          fi
       - name: Xcode project
         run: xcodegen generate --spec ios/project.yml
       - name: Test on a simulator
