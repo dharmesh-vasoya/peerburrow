@@ -1,4 +1,3 @@
-import ImageIO
 import SwiftUI
 
 struct Entry: Hashable { var time = "", text = "" }
@@ -57,8 +56,8 @@ final class Model: ObservableObject {
     /// What is open in the viewer, and what one can swipe to.
     @Published var opened: String?
     var photos: [RemoteFile] = []
-    /// The folder to share, picked in the file chooser.
-    @Published private(set) var folder: URL?
+    /// The folder to share, picked in the file chooser. A text that the engine can open, or nothing.
+    @Published private(set) var folder = UserDefaults.standard.string(forKey: "folder") ?? ""
 
     private let bridge: EngineBridge
     private var last: Task<Void, Never>?
@@ -68,8 +67,6 @@ final class Model: ObservableObject {
     }
 
     func run() async {
-        folder = Bookmark.open("folder")
-        _ = Bookmark.open("wake folder")
         do { try await bridge.start() } catch {
             problem = error.localizedDescription
             return
@@ -104,32 +101,16 @@ final class Model: ObservableObject {
     }
 
     /// Waits for a small picture of a file of the other device. Nil if there is none.
-    /// The engine answers nil while it is on its way, and no bytes if there is none.
     func preview(_ name: String, big: Bool) async -> UIImage? {
-        while !Task.isCancelled && state.live {
-            if let data = await bridge.preview(name, big: big) { return await decode(data) }
-            try? await Task.sleep(nanoseconds: 150_000_000) // asking again also says that it is still on the screen
-        }
-        return nil
+        guard let data = await bridge.preview(name, big: big) else { return nil }
+        return await UIImage(data: data)?.byPreparingForDisplay()
     }
-
-    // ------------------------------------------------------------ folder
-
-    var folderPath: String { folder?.path ?? "" }
 
     func share(_ url: URL?) {
         do {
-            folder = try url.map { try Bookmark.save($0, "folder") }
-            if url == nil { Bookmark.forget("folder") }
+            folder = try url.map(SharedFolder.token) ?? ""
+            UserDefaults.standard.set(folder, forKey: "folder")
         } catch { problem = "This folder is no longer available. Choose it again." }
-    }
-
-    func setWakePassword(_ password: String, then: @escaping () -> Void) {
-        act("set_wake_password", password, folderPath) {
-            // It stays readable for the one who wakes us, also when another folder is chosen later.
-            Bookmark.copy("folder", "wake folder")
-            then()
-        }
     }
 
     // ------------------------------------------------------------ reading
@@ -155,10 +136,7 @@ final class Model: ObservableObject {
 /// Not on the main thread: a long list of files takes a moment.
 private func read(_ bridge: EngineBridge, _ old: EngineState) async throws -> EngineState {
     func ask(_ name: String) async throws -> Any? {
-        let answer = json(try await bridge.call(name, []))
-        // These methods answer with JSON as a text, which may be wrapped once more.
-        if let text = answer as? String { return json(text) }
-        return answer
+        json(try await bridge.call(name, []))
     }
     let now = Fields(try await ask("state_json")), wake = Fields(try await ask("wake_settings_json"))
     var new = EngineState()
@@ -193,42 +171,4 @@ private func read(_ bridge: EngineBridge, _ old: EngineState) async throws -> En
         }
     }
     return new
-}
-
-/// Only a JPEG of a size that we would have made ourselves.
-private func decode(_ data: Data) async -> UIImage? {
-    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-          CGImageSourceGetType(source) as String? == "public.jpeg",
-          let facts = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-          let width = facts[kCGImagePropertyPixelWidth] as? Int, 1...1600 ~= width,
-          let height = facts[kCGImagePropertyPixelHeight] as? Int, 1...1600 ~= height,
-          let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
-    else { return nil }
-    return UIImage(cgImage: image)
-}
-
-/// iOS lets us read a folder that the person picked again later only through a bookmark.
-enum Bookmark {
-    static func save(_ url: URL, _ name: String) throws -> URL {
-        _ = url.startAccessingSecurityScopedResource() // until the app ends: the engine may read it at any time
-        UserDefaults.standard.set(try url.bookmarkData(), forKey: name)
-        return url
-    }
-
-    static func open(_ name: String) -> URL? {
-        guard let data = UserDefaults.standard.data(forKey: name) else { return nil }
-        var stale = false
-        guard let url = try? URL(resolvingBookmarkData: data, bookmarkDataIsStale: &stale) else { return nil }
-        _ = url.startAccessingSecurityScopedResource()
-        if stale, let fresh = try? url.bookmarkData() { UserDefaults.standard.set(fresh, forKey: name) }
-        return url
-    }
-
-    static func copy(_ from: String, _ to: String) {
-        UserDefaults.standard.set(UserDefaults.standard.data(forKey: from), forKey: to)
-    }
-
-    static func forget(_ name: String) {
-        UserDefaults.standard.removeObject(forKey: name)
-    }
 }

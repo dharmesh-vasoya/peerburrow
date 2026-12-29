@@ -1,16 +1,16 @@
 import Foundation
 
 func makeBridge() -> EngineBridge {
-    if CommandLine.arguments.contains("-new") { // tests begin with an app that was never used
-        Bookmark.forget("folder")
-        Bookmark.forget("wake folder")
-    }
-    if CommandLine.arguments.contains("-shared") {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Holiday pictures")
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        _ = try? Bookmark.save(folder, "folder")
-    }
+    // Tests begin with an app that was never used, or with a folder chosen.
+    if CommandLine.arguments.contains("-new") { UserDefaults.standard.removeObject(forKey: "folder") }
+    if CommandLine.arguments.contains("-shared") { UserDefaults.standard.set("Holiday pictures", forKey: "folder") }
     return MockBridge()
+}
+
+/// Here the text for a folder is just its name.
+enum SharedFolder {
+    static func token(for url: URL) throws -> String { url.lastPathComponent }
+    static func label(_ token: String) -> String { token }
 }
 
 /// An engine that invents everything. "windows" answers by itself, "linux-pc" must be woken
@@ -37,7 +37,7 @@ actor MockBridge: EngineBridge {
     }
 
     func preview(_ name: String, big: Bool) async -> Data? {
-        guard let file = files.first(where: { $0.name == name }), file.picture else { return Data() }
+        guard let file = files.first(where: { $0.name == name }), file.picture else { return nil }
         return MockPicture.jpeg(file.seed, big: big)
     }
 
@@ -49,11 +49,11 @@ actor MockBridge: EngineBridge {
             now["log"] = log
             now["downloads"] = downloads.map { $1.merging(["name": $0]) { a, _ in a } }
             now["offers"] = offers
-            return json(json(now)) // the engine answers with a text that is JSON itself
-        case "devices_json": return json(json(devices))
-        case "wake_settings_json": return json(json(wake))
+            return json(now)
+        case "devices_json": return json(devices)
+        case "wake_settings_json": return json(wake)
         case "remote_files_json":
-            return json(json(files.map { ["name": $0.name, "size": $0.size, "kind": $0.kind, "time": $0.time] as [String: Any] }))
+            return json(files.map { ["name": $0.name, "size": $0.size, "kind": $0.kind, "time": $0.time] as [String: Any] })
         case "begin": try begin(text, arguments, paired: false)
         case "connect": try begin(text, arguments, paired: true)
         case "submit_code":
@@ -89,7 +89,7 @@ actor MockBridge: EngineBridge {
         case "refresh": note("List of files asked for again")
         case "open_web":
             let port = arguments.first as? Int ?? 0
-            let url = "http://\(state["device"] ?? "device").localhost:\(server.port)/"
+            let url = "http://127.0.0.1:\(server.port)/"
             offers = offers.map { $0["port"] as? Int == port ? $0.merging(["url": url]) { _, new in new } : $0 }
             return json(url)
         case "play":
@@ -124,9 +124,8 @@ actor MockBridge: EngineBridge {
             throw EngineProblem(text: "Give the other device a short name: letters, digits, - and _ only.")
         }
         run += 1
-        let folder = URL(fileURLWithPath: arguments.last as? String ?? "").lastPathComponent
-        let shares = (arguments.last as? String ?? "") != ""
-        state.merge(["phase": "preparing", "device": device, "reason": "", "folder": shares ? folder : "", "messages": [[String: Any]](),
+        let folder = arguments.last as? String ?? "", shares = !folder.isEmpty
+        state.merge(["phase": "preparing", "device": device, "reason": "", "folder": folder, "messages": [[String: Any]](),
                      "shared_count": shares ? 12 : 0, "wake_sent": false, "saved_key_used": false, "their_version": "", "other_version": false,
                      "code": "PB1-Zm9yIHRlc3Rpbmcgb25seSwgdGhpcyBpcyBub3QgYSBrZXkgYW5kIG5vdCBhbiBhZGRyZXNzLCBqdXN0IHNvbWUgdGV4dA"]) { $1 }
         note(shares ? "Sharing, read only: \(folder)" : "Sharing nothing, only receiving")

@@ -21,7 +21,7 @@ struct HomeView: View {
                             .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).accessibilityIdentifier("device \(name)")
-                        Button("Connect") { model.act("connect", name, model.folderPath) }
+                        Button("Connect") { model.act("connect", name, model.folder) }
                             .buttonStyle(MainButton()).accessibilityIdentifier("connect \(name)")
                     }
                 }
@@ -111,12 +111,13 @@ private struct FolderSection: View {
 
     var body: some View {
         Section("Folder to share, read only") {
-            Text(model.folder?.lastPathComponent ?? "Nothing is shared").foregroundColor(.faint)
+            let label = SharedFolder.label(model.folder)
+            Text(label.isEmpty ? "Nothing is shared" : label).foregroundColor(.faint)
             Button("Choose folder") { choosing = true }
                 .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { result in
                     if case .success(let url) = result { model.share(url) }
                 }
-            if model.folder != nil { Button("Share nothing") { model.share(nil) } }
+            if !model.folder.isEmpty { Button("Share nothing") { model.share(nil) } }
         }
         .headerProminence(.increased)
     }
@@ -139,7 +140,7 @@ struct PairView: View {
                 .foregroundColor(.faint).textCase(nil)
             }
             FolderSection()
-            Button("Start pairing") { model.act("begin", name, model.folderPath) { model.pages = [] } }
+            Button("Start pairing") { model.act("begin", name, model.folder) { model.pages = [] } }
                 .buttonStyle(MainButton(wide: true)).clearRow()
         }
         .ownPage().navigationTitle("Pair a new device").navigationBarTitleDisplayMode(.inline)
@@ -163,7 +164,7 @@ struct WakeView: View {
             FolderSection()
             Section {
                 Button(state.wake.passwordSet ? "Change password and folder" : "Set password") {
-                    model.setWakePassword(password) { password = "" }
+                    model.act("set_wake_password", password, model.folder) { password = "" }
                 }
                 .buttonStyle(MainButton(wide: true)).disabled(password.isEmpty).clearRow()
                 if state.wake.passwordSet {

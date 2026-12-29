@@ -225,7 +225,7 @@ final class ScreenTests: XCTestCase {
         shot("34 web page")
         see("This page came through the link.", 5)
         (app.buttons["Done"].exists ? app.buttons["Done"] : app.buttons["Close"]).tap()
-        see("http://windows.localhost")
+        see("http://127.0.0.1:")
         shot("35 web, opened")
 
         app.tabBars.buttons["Log"].tap()
