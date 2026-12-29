@@ -65,7 +65,7 @@ struct ViewerView: View {
                     LazyHStack(spacing: 2) {
                         ForEach(photos) { one in
                             Button { name = one.name } label: {
-                                SmallPreview(file: one, words: false, square: false).frame(width: 40, height: 52)
+                                SmallPreview(file: one, square: false).frame(width: 40, height: 52)
                                     .overlay(Rectangle().strokeBorder(.white, lineWidth: one.name == name ? 2 : 0))
                             }
                             .buttonStyle(.plain).accessibilityLabel("Show \(one.short)")

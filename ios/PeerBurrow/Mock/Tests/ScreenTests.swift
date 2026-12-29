@@ -254,6 +254,7 @@ final class ScreenTests: XCTestCase {
         openGallery()
         see("Today")
         sleep(2)
+        XCTAssert(app.staticTexts["old-camera.avi"].exists)
         shot("50 gallery")
         let first = app.buttons["IMG_4210.jpg"], wide = first.frame.width
         app.windows.firstMatch.pinch(withScale: 2, velocity: 2)
@@ -267,6 +268,7 @@ final class ScreenTests: XCTestCase {
         month.dateFormat = "MMMM yyyy"
         see(month.string(from: Date()))
         XCTAssertLessThan(first.frame.width, wide / 2)
+        XCTAssertFalse(app.staticTexts["old-camera.avi"].exists) // no room for names
         shot("52 seven columns, by month")
         for _ in 0..<3 { app.swipeUp(velocity: .fast) }
         see("74 photos, 3 videos")

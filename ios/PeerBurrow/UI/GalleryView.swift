@@ -34,7 +34,7 @@ struct GalleryView: View {
                                 Button {
                                     model.photos = photos
                                     model.opened = file.name
-                                } label: { SmallPreview(file: file, words: columns < 5) }
+                                } label: { SmallPreview(file: file) }
                                 .buttonStyle(.plain).accessibilityLabel(file.short)
                             }
                         } header: {
@@ -128,10 +128,9 @@ func dayTitle(_ time: Int, wholeMonth: Bool) -> String {
     return format.string(from: day)
 }
 
-/// A square picture of the other device's file, or its name while there is none.
+/// A square picture of the other device's file, or its name, if there is room, while there is none.
 struct SmallPreview: View {
     let file: RemoteFile
-    var words = true
     var square = true
     @EnvironmentObject private var model: Model
     @State private var picture: UIImage?
@@ -142,8 +141,13 @@ struct SmallPreview: View {
             .overlay {
                 if let picture {
                     Image(uiImage: picture).resizable().scaledToFill()
-                } else if none && words {
-                    Text(file.short).font(.footnote).lineLimit(3).multilineTextAlignment(.center).padding(8)
+                } else if none {
+                    GeometryReader { square in
+                        if square.size.width > 85 { // up to four columns
+                            Text(file.short).font(.footnote).lineLimit(3).multilineTextAlignment(.center).padding(8)
+                                .frame(width: square.size.width, height: square.size.height)
+                        }
+                    }
                 }
             }
             .overlay(alignment: .bottomLeading) {
