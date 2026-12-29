@@ -361,6 +361,9 @@ final class ScreenTests: XCTestCase {
         shot("72 player controls")
         // Moving the time must not turn the page.
         let bar = { (x: Double) in self.app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.933)) }
+        // The player hides its bar by itself after some seconds, and then a drag there does turn the page.
+        sleep(6)
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
         bar(0.7).press(forDuration: 0.1, thenDragTo: bar(0.25))
         sleep(1)
         XCTAssert(place.label.contains("sunset.mp4"))
