@@ -1,0 +1,68 @@
+# The iPhone screens with an invented device: builds them, walks through all, and keeps pictures.
+name: iOS screens
+on:
+  push:
+    branches: [ios-ui]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios-ui
+  cancel-in-progress: true
+jobs:
+  screens:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: ios/PeerBurrow/Mock
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Make the project
+        run: |
+          xcodebuild -version
+          which xcodegen || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen
+      - name: Build
+        run: |
+          xcodebuild build-for-testing -project PeerBurrowMock.xcodeproj -scheme PeerBurrowMock -derivedDataPath "$RUNNER_TEMP/build" \
+            -destination 'generic/platform=iOS Simulator' ARCHS=arm64 -quiet
+      - name: Walk through the screens
+        run: |
+          xcrun simctl list devices available
+          phone=$(xcrun simctl list devices available | grep -E '^ +iPhone [0-9]+ (Pro )?\(' | tail -1 | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl boot "$phone" && xcrun simctl bootstatus "$phone"
+          walk() {
+            xcodebuild test-without-building -project PeerBurrowMock.xcodeproj -scheme PeerBurrowMock -derivedDataPath "$RUNNER_TEMP/build" \
+              -destination "id=$phone" -resultBundlePath "$RUNNER_TEMP/$1.xcresult" "$2" 2>&1 | grep -E "error:|Test Case|Executed|\*\*"
+          }
+          dark=PeerBurrowMockTests/ScreenTests/testDarkAndLarge
+          xcrun simctl ui "$phone" appearance dark
+          walk dark "-only-testing:$dark"
+          xcrun simctl ui "$phone" appearance light
+          walk light "-skip-testing:$dark"
+      - name: Take out the pictures
+        if: always()
+        run: |
+          for one in dark light; do
+            [ ! -d "$RUNNER_TEMP/$one.xcresult" ] ||
+              xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$one.xcresult" --output-path "$RUNNER_TEMP/all/$one"
+          done
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import json, pathlib, re, shutil, sys
+          home = pathlib.Path(sys.argv[1])
+          (home / "pictures").mkdir()
+          for manifest in home.glob("all/*/manifest.json"):
+              for test in json.loads(manifest.read_text()):
+                  for one in test["attachments"]:
+                      name = re.sub(r"_\d+_[0-9A-F-]{36}(?=\.)", "", one["suggestedHumanReadableName"])
+                      shutil.copy(manifest.parent / one["exportedFileName"], home / "pictures" / name)
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pictures
+          path: ${{ runner.temp }}/pictures
