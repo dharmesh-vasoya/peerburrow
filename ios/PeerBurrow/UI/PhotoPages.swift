@@ -213,7 +213,9 @@ final class PhotoPage: UIViewController, UIScrollViewDelegate, UIGestureRecogniz
         addChild(shown)
         view.insertSubview(shown.view, belowSubview: words)
         shown.didMove(toParent: self)
-        (player, button?.isHidden, scroll.isHidden) = (shown, true, true)
+        player = shown
+        button?.isHidden = true
+        scroll.isHidden = true
         wait.stopAnimating()
         view.setNeedsLayout()
         shown.player?.play()
@@ -234,7 +236,8 @@ final class PhotoPage: UIViewController, UIScrollViewDelegate, UIGestureRecogniz
         old.willMove(toParent: nil)
         old.view.removeFromSuperview()
         old.removeFromParent()
-        (button?.isHidden, scroll.isHidden) = (false, false)
+        button?.isHidden = false
+        scroll.isHidden = false
         say("")
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
