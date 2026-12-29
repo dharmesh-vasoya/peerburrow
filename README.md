@@ -38,53 +38,14 @@ It is free: no price, no ads, no sign-up, [MIT licence](LICENSE).
 A home router lets answers in, but not strangers. So neither device can simply call the other. PeerBurrow gets around that
 without a server in the middle:
 
-```mermaid
-sequenceDiagram
-    participant A as Your phone
-    participant H as Public helpers
-    participant B as Your PC
-    Note over A,B: 1. Each device asks for its public address
-    A->>H: What is my address? (STUN)
-    H-->>A: Your router's address and port
-    B->>H: What is my address? (STUN)
-    H-->>B: Your router's address and port
-    Note over A,B: 2. Tell each other, sealed so the helpers cannot read it (MQTT)
-    A->>H: Sealed note with the address
-    H->>B: Sealed note
-    B->>H: Sealed note with the address
-    H->>A: Sealed note
-    Note over A,B: 3. Both send at the same moment: each router now expects the other side
-    A--xB: First packet, may be dropped by the PC's router
-    B->>A: Gets through, the hole is open
-    Note over A,B: 4. Prove the keys, then talk directly
-    A->>B: Encrypted handshake (Noise KK)
-    B->>A: Encrypted handshake
-    A->>B: Files, chat, videos, web pages
-    B->>A: Files, chat, videos, web pages
-```
+<p align="center"><img src="docs/how-it-connects.png" width="640" alt="UDP hole punching step by step: both devices ask a STUN server for their public address, exchange it in sealed notes over MQTT, send to each other at the same moment to open both routers, then talk directly and encrypted"></p>
 
 The first time, step 2 is done by you: you copy a code from each device to the other and compare the safety number.
 On the same network the devices find the short way and stay inside it.
 
 What goes where:
 
-```mermaid
-flowchart LR
-    subgraph one["Your phone"]
-        P["PeerBurrow"]
-    end
-    subgraph two["Your PC"]
-        Q["PeerBurrow"]
-        F["Shared folder, read only"]
-        W["Web server you allowed"]
-        Q --- F
-        Q --- W
-    end
-    H["Public STUN and MQTT servers"]
-    P <==>|"Encrypted and direct: files, chat, videos, web pages"| Q
-    P -.->|"Only to find each other"| H
-    Q -.->|"Only to find each other"| H
-```
+<p align="center"><img src="docs/what-goes-where.png" width="760" alt="Files, chat, videos and web pages go encrypted and directly between the phone and the PC; public STUN and MQTT servers are used only to find each other"></p>
 
 ## Install
 
