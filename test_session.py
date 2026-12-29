@@ -1,16 +1,21 @@
 """Two whole apps, without screens, talking over this computer's own network."""
+import http.server
 import pathlib
 import tempfile
+import threading
+import time
 import unittest
+import urllib.request
 
 from link import local_addresses
 from session import Problem, Session
-from test_punch import until
+from test_punch import until, watch_threads
 
 
 @unittest.skipUnless(local_addresses(), "needs a network")
 class SessionTest(unittest.TestCase):
     def setUp(self):
+        watch_threads(self)
         self.apps, self.folders = [], []
         for name in ("one", "two"):
             temporary = tempfile.TemporaryDirectory()
@@ -62,6 +67,59 @@ class SessionTest(unittest.TestCase):
         # the second time no question is asked
         self.begin()
         self.phase("connected")
+
+    def test_web_server(self):
+        one, two = self.apps
+        page = b"<h1>two</h1>" * 5000
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(page)))
+                self.end_headers()
+                self.wfile.write(page)
+
+            def log_message(self, *_):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.server_port
+        for bad in (("", port), ("x", "0"), ("x", "70000"), ("x", "8o"), ("x", "\u0663")):
+            self.assertRaises(Problem, two.add_web_server, *bad)
+        two.add_web_server("My site", f" {port} ")
+        self.assertRaises(Problem, two.add_web_server, "again", port)
+        self.assertRaises(Problem, two.allow_web, port, "one", True)  # not paired yet
+        self.begin()
+        self.phase("confirm")
+        one.confirm(True)
+        two.confirm(True)
+        self.phase("connected")
+        self.assertRaises(Problem, one.open_web, port)                # off by default
+        two.allow_web(port, "one", True)
+        self.assertTrue(until(lambda: one.offers == {port: "My site"}, 8))
+        url = one.open_web(port)
+        self.assertRegex(url, r"^http://two\.localhost:\d+/$")
+        local = url.replace("two.localhost", "127.0.0.1")
+        with urllib.request.urlopen(local, timeout=5) as answer:
+            self.assertEqual(answer.read(), page)
+        self.assertEqual(one.open_web(port), url)
+        self.assertEqual(one.state()["offers"], [{"port": port, "name": "My site", "url": url}])
+        self.assertTrue(until(lambda: any(e["text"].startswith("one is using our web server My site")
+                                          for e in two.log)))
+        two.allow_web(port, "one", False)
+        time.sleep(0.4)
+        with self.assertRaises(OSError):
+            urllib.request.urlopen(local, timeout=5)
+        self.assertTrue(any("REFUSED: one tried" in e["text"] for e in two.log), two.log)
+        self.assertTrue(until(lambda: one.offers == {}, 8))
+        two.allow_web(port, "one", True)
+        two.disconnect()
+        two.forget("one")
+        self.assertEqual(two.web_servers()[0]["devices"], [])
+        two.remove_web_server(port)
+        self.assertEqual(two.web_servers(), [])
 
     def test_different_numbers_save_nothing(self):
         self.begin()

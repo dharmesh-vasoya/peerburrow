@@ -155,6 +155,15 @@ class StreamsTest(Connected):
 
     @unittest.skipUnless(socket.has_ipv6, "no IPv6")
     def test_server_only_on_ipv6(self):
+        real, listen = Streams.listen, []
+
+        def elsewhere(streams, port):  # both devices are this computer: keep IPv4 of that port empty
+            listen.append(socket.socket())
+            listen[0].bind(("127.0.0.1", port))
+            return real(streams, port)
+        Streams.listen = elsewhere
+        self.addCleanup(setattr, Streams, "listen", real)
+        self.addCleanup(lambda: listen[0].close())
         self.tunnel(family=socket.AF_INET6)
         self.assertEqual(self.fetch(5000), self.server.data[:5000])
 
@@ -228,6 +237,31 @@ class StreamsTest(Connected):
             victim.receive(RESET, struct.pack("!I", number))
         self.assertTrue(until(lambda: not victim.streams))
         self.assertEqual(self.fetch(3000), self.server.data[:3000])
+
+    def test_no_circle(self):
+        self.tunnel(offer=False)
+        port = self.there.listen(4)  # a tunnel end, offered back by mistake
+        self.there.set_offers({port: "x"})
+        self.assertTrue(until(lambda: self.there.offers))
+        self.port = self.here.listen(port)
+        with self.visit() as sock:
+            self.assertEqual(self.read_end(sock), b"")
+        self.clean()
+
+    def test_a_ring_during_waking_up_is_not_lost(self):
+        self.tunnel(offer=False)
+        streams, real = self.here, self.here._bell
+
+        class Bell:  # another thread rings at the worst moment
+            def recv(self, size):
+                streams._ring()
+                return real.recv(size)
+
+            def close(self):
+                real.close()
+        streams._bell = Bell()
+        streams._ring()
+        self.assertTrue(until(lambda: not streams.rung, 2), "it would never wake up in time again")
 
     def test_bad_offers_are_ignored(self):
         self.tunnel(offer=False)

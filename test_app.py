@@ -3,14 +3,20 @@ import os
 import pathlib
 import tempfile
 import time
+import threading
 import tkinter as tk
 import unittest
+import urllib.request
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import session as session_module
 from app import App
+from keys import save_peers
 from link import local_addresses
 from session import Session
 from test_meet import PASSWORD, Server
+from test_punch import watch_threads
 
 SHOTS = os.environ.get("SHOTS")  # a folder for pictures, on Windows
 
@@ -18,6 +24,7 @@ SHOTS = os.environ.get("SHOTS")  # a folder for pictures, on Windows
 @unittest.skipUnless(local_addresses(), "needs a network")
 class AppTest(unittest.TestCase):
     def setUp(self):
+        watch_threads(self)
         try:
             self.root = tk.Tk()
         except tk.TclError:
@@ -131,10 +138,67 @@ class AppTest(unittest.TestCase):
         self.assertIn("woke this device", app.log.get("1.0", "end"))
         app.stop_button.invoke()
 
+    def test_web_servers(self):
+        class Page(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "5")
+                self.end_headers()
+                self.wfile.write(b"hello")
+
+            def log_message(self, *_):
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.server_port
+        app, (mine, other), parts = self.app, self.sessions, lambda: self.app.parts
+        save_peers(mine.home, {"other": other.meet.mine.hex()})
+        save_peers(other.home, {"window": mine.meet.mine.hex()})
+        # ours: add, refuse nonsense, allow the device
+        app.web_button.invoke()
+        parts()["web_add"].invoke()
+        self.assertIn("name", app.error["text"])
+        parts()["web_name"].insert(0, "My site")
+        parts()["web_port"].insert(0, str(port))
+        parts()["web_add"].invoke()
+        parts()["web_allow", port, "other"].invoke()
+        self.assertEqual(mine.web_servers(), [{"port": port, "name": "My site", "devices": ["other"]}])
+        self.shot("8-web")
+        # theirs
+        other.add_web_server("Camera", 443)
+        other.add_web_server("Their site", port)
+        other.allow_web(443, "window", True)
+        other.allow_web(port, "window", True)
+        app.go("device", "other")
+        parts()["connect"].invoke()
+        other.connect("window")
+        self.until(lambda: ("web_open", port) in parts() and other.offers == {port: "My site"})
+        opened, real = [], webbrowser.open
+        webbrowser.open = opened.append
+        self.addCleanup(setattr, webbrowser, "open", real)
+        parts()["book"].select(2)
+        parts()["web_open", port].invoke()
+        self.assertEqual(len(opened), 1)
+        self.assertTrue(opened[0].startswith("http://other.localhost:"))
+        parts()["web_open", 443].invoke()
+        self.assertTrue(opened[1].startswith("https://other.localhost:"))
+        self.root.update()
+        app.tick(again=False)
+        self.shot("9-web-live")
+        got = []
+        threading.Thread(target=lambda: got.append(urllib.request.urlopen(
+            opened[0].replace("other.localhost", "127.0.0.1"), timeout=8).read())).start()
+        self.until(lambda: got == [b"hello"])
+        parts()["web_allow", port, "other"].invoke()
+        self.until(lambda: other.offers == {})
+        parts()["web_remove", port].invoke()
+        self.assertEqual(mine.web_servers(), [])
+
     def test_nobody_answers(self):
         old, session_module.CALL_FOR = session_module.CALL_FOR, 0.5
         self.addCleanup(setattr, session_module, "CALL_FOR", old)
-        from keys import save_peers
         save_peers(self.app.session.home, {"other": self.sessions[1].meet.mine.hex()})
         self.app.go("device", "other")
         self.app.parts["connect"].invoke()

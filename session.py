@@ -16,6 +16,7 @@ from files import RECEIVED, Files, TransferError, clean, why_not_share
 from keys import NAME, load_identity, load_peers, load_settings, save_peers, save_settings
 from link import STUN_SERVERS, Link, local_addresses, main_address, resolve
 from meet import BROKERS, MIN_PASSWORD, Meet, password_key, wake_proof
+from streams import MAX_OFFERS, Streams
 from secure import Rejected, read_code, safety_number
 
 # First time:  idle -> preparing -> code -> confirm -> connecting -> connected
@@ -59,6 +60,7 @@ class Session:
         self.messages, self.downloads, self.remote = [], {}, []
         self.remote_version, self.shared_count, self.notice = 0, 0, ""
         self._pending = None
+        self.offers, self.opened = {}, {}  # web servers of the peer: port -> name, port -> address
         self.paired, self.woken, self._wake_key, self._offer = False, False, None, None
 
     # ---------------------------------------------------------- what to draw
@@ -72,6 +74,8 @@ class Session:
                 "helpers": self.meet.online, "woken": self.woken, "symmetric": self.symmetric, "new_code": self.new_code,
                 "messages": list(self.messages), "notice": self.notice,
                 "downloads": [{"name": name, **what} for name, what in self.downloads.items()],
+                "offers": [{"port": port, "name": name, "url": self.opened.get(port, "")}
+                           for port, name in sorted(self.offers.items())],
                 "remote_version": self.remote_version, "log": list(self.log),
             }
 
@@ -110,6 +114,75 @@ class Session:
                 raise Problem(f"This folder cannot be shared: {reason}. Choose a folder inside it.")
             return Files(root, root / (RECEIVED + device), on_event), str(root)
         return Files(None, pathlib.Path.home() / "Downloads" / (RECEIVED + device), on_event), ""
+
+    # ------------------------------------------------------------ web servers
+
+    def web_servers(self):
+        """Ours: [{"port", "name", "devices"}]. Nobody may use one until allowed."""
+        return load_settings(self.home).get("web", [])
+
+    def web_servers_json(self):
+        return json.dumps(self.web_servers())
+
+    def _save_web(self, servers):
+        settings = load_settings(self.home)
+        settings["web"] = servers
+        save_settings(self.home, settings)
+        with self.lock:
+            link, device = self.link, self.device
+        if link and link.streams:
+            link.streams.set_offers(self._offers_for(device))
+
+    def _offers_for(self, device):
+        return {server["port"]: server["name"] for server in self.web_servers() if device in server["devices"]}
+
+    def add_web_server(self, name, port):
+        """A web server that already runs on this device."""
+        name, servers = name.strip(), self.web_servers()
+        if not 1 <= len(name) <= 32 or not name.isprintable():
+            raise Problem("Give the web server a name of up to 32 characters.")
+        port = str(port).strip()
+        if not (port.isascii() and port.isdigit() and len(port) < 6 and 0 < int(port) < 65536):
+            raise Problem("The port is a number from 1 to 65535, for example 80 or 443.")
+        if any(server["port"] == int(port) for server in servers):
+            raise Problem(f"Port {port} is already in the list.")
+        if len(servers) >= MAX_OFFERS:
+            raise Problem(f"At most {MAX_OFFERS} web servers.")
+        self._save_web(sorted([*servers, {"port": int(port), "name": name, "devices": []}],
+                              key=lambda server: server["port"]))
+        self._note(f"Web server {name} (port {port}) added, no device may use it yet")
+
+    def remove_web_server(self, port):
+        self._save_web([server for server in self.web_servers() if server["port"] != port])
+        self._note(f"Web server on port {port} is no longer offered")
+
+    def allow_web(self, port, device, allowed):
+        if allowed and device not in load_peers(self.home):
+            raise Problem("Only a paired device can be allowed.")
+        servers = self.web_servers()
+        for server in servers:
+            if server["port"] == port:
+                server["devices"] = sorted(set(server["devices"]) - {device} | ({device} if allowed else set()))
+                self._save_web(servers)
+                self._note(f"{device} {'may' if allowed else 'may not'} use our web server {server['name']} "
+                           f"(port {port})")
+
+    def open_web(self, port):
+        """Makes a web server of the peer reachable on this computer. Returns its address here."""
+        with self.lock:
+            link, name, device = self.link, self.offers.get(port), self.device
+            if self.phase not in LIVE or name is None:
+                raise Problem("This web server is not offered any more.")
+        ours = link.streams.listen(port)
+        # A name of its own for each device keeps their cookies apart. Browsers take
+        # every name that ends in .localhost for this computer.
+        host = device.lower().replace("_", "-").strip("-") or "device"
+        url = f"{'https' if str(port).endswith('443') else 'http'}://{host}.localhost:{ours}/"
+        with self.lock:
+            new, self.opened[port] = port not in self.opened, url
+        if new:
+            self._note(f"{name} of {device} is open at {url}, on this device only")
+        return url
 
     # ----------------------------------------------------- waking this device
 
@@ -259,6 +332,7 @@ class Session:
             sock.bind(("0.0.0.0", 0))
             link = Link(sock, self.identity, resolve(self.stun), self.find_lan() if lan else [], on_event,
                         files, main_address if lan else lambda: [])
+            Streams(link, on_event)
             code, addresses = link.gather()
         except OSError as error:
             on_event("closed", f"the network does not work ({error.strerror})")
@@ -429,6 +503,9 @@ class Session:
             if self.device == device and self.phase not in REST:
                 raise Problem("Disconnect first.")
         self.allow_wake(device, False)
+        for server in self.web_servers():
+            if device in server["devices"]:
+                self.allow_web(server["port"], device, False)
         peers = load_peers(self.home)
         if peers.pop(device, None):
             save_peers(self.home, peers)
@@ -487,6 +564,7 @@ class Session:
                 word = "Connected to" if kind == "connected" else "Reconnected to"
                 self._note(f"{word} {self.device} at {self.peer}, encrypted")
                 if kind == "connected":
+                    self.link.streams.set_offers(self._offers_for(self.device))
                     for job in ("count", "list", "resume"):
                         self.jobs.put((job,))
             elif kind == "lost":
@@ -504,6 +582,12 @@ class Session:
                     if self.device:
                         self._note(f"{self.device} has no access now")
                     threading.Thread(target=self._watch, daemon=True).start()
+            elif kind == "offers":
+                for port in value.keys() - self.offers.keys():
+                    self._note(f"{self.device} offers us its web server {value[port]} (port {port})")
+                for port in self.offers.keys() - value.keys():
+                    self._note(f"{self.device} no longer offers its web server {self.offers[port]}")
+                self.offers = value
             elif kind == "text":
                 self.messages.append({"mine": False, "text": clean(value), "time": time.strftime("%H:%M")})
                 del self.messages[:-500]
@@ -517,5 +601,7 @@ class Session:
                 text = clean(value)
                 if text.startswith("the other side"):
                     self._note(self.device + text[14:])
+                elif text.startswith("REFUSED: the peer"):
+                    self._note(f"REFUSED: {self.device}{text[17:]}")
                 else:
                     self._note(text[0].upper() + text[1:])

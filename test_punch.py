@@ -28,6 +28,21 @@ def pub(key):
     return key.public_key().public_bytes_raw()
 
 
+def watch_threads(test):
+    """A crash in a background thread fails the test instead of going unseen."""
+    crashes, real = [], threading.excepthook
+
+    def crashed(what):
+        crashes.append(what.exc_value)
+        real(what)
+
+    def check():
+        threading.excepthook = real
+        test.assertEqual(crashes, [])
+    threading.excepthook = crashed
+    test.addCleanup(check)
+
+
 class Net:
     """A tiny internet: open hosts, STUN servers and routers. Can lose, copy, watch."""
 
@@ -138,6 +153,7 @@ def until(check, seconds=5):
 
 class Connected(unittest.TestCase):
     def setUp(self):
+        watch_threads(self)
         self.sides = []
         for name, value in ("RETRY", 0.05), ("LOST_AFTER", 0.6), ("KEEPALIVE", 0.2), ("MOVE_AFTER", 0.3):
             self.addCleanup(setattr, link_module, name, getattr(link_module, name))

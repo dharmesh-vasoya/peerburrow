@@ -20,7 +20,7 @@ from meet import Meet, Pair, password_key, wake_proof
 from mqtt import packet, split_packets
 from secure import Rejected
 from session import Problem, Session
-from test_punch import pub, until
+from test_punch import pub, until, watch_threads
 
 PASSWORD = "correct horse"
 
@@ -81,6 +81,7 @@ class Server:
 @unittest.skipUnless(local_addresses(), "needs a network")
 class WakeTest(unittest.TestCase):
     def setUp(self):
+        watch_threads(self)
         for module, name, value in ((session_module, "CALL_EVERY", 0.1), (session_module, "CALL_FOR", 6),
                                     (link_module, "RETRY", 0.05), (link_module, "LOST_AFTER", 0.6),
                                     (link_module, "KEEPALIVE", 0.2)):

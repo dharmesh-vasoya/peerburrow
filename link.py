@@ -96,6 +96,7 @@ class Link:
         self.sock, self.identity, self.stun = sock, identity, stun
         self.lan_ips, self.on_event, self.find_lan = list(lan_ips), on_event, find_lan
         self.nonce = new_nonce()
+        self.initiator = False  # decided by the keys in start()
         self.session = 0     # goes up with every new handshake
         self.peer_public = self.peer_nonce = None
         self.used = set()    # one-time parts of the peer's earlier codes

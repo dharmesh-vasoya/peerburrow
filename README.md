@@ -45,6 +45,22 @@ Remote wake connects to a device while nobody is there. It is off until its owne
 The caller types that password with Connect. Five wrong passwords from a device block it for 15 minutes. The app has to be
 running on the sleeping device; it cannot switch on a computer that is off. Clocks may differ by up to 5 minutes.
 
+## Web servers over the link (apps only)
+
+A device can let a paired device open a web server that already runs on it, in the other device's normal browser.
+Nothing is opened to the local network or the internet.
+
+1. Windows or Linux: "Our web servers", add a name and the port, such as 80 or 443, and tick the device that may use it.
+2. Connect. On the other device open the tab "Web" and press Open.
+
+The address is like `http://kali.localhost:8080/` (port 80) or `https://kali.localhost:8443/` (port 443), or another
+free port if that one is taken. It works only on that device and only while connected. Good to know:
+
+- For port 443 the browser warns, because the certificate is made for another name. The link is encrypted either way.
+- A web server sees such a visitor as somebody on its own computer. If it gives those extra rights, the other device gets them.
+- While connected, every program on the visiting device can use the opened address, not only the browser.
+- The Android app can open web servers, but not offer one.
+
 Options: `--no-lan` internet path only, `--no-stun` local network only, `--forget` drop a saved key.
 Tests: `python -m unittest -v`
 
@@ -62,6 +78,9 @@ Tests: `python -m unittest -v`
 | MQTT server reads or links our notes | Sealed with a new key each, all one size; topics look random and change every hour |
 | Forged, changed or replayed wake call | Only the paired device can seal one; each works once and for 5 minutes at most |
 | Guessing the wake password | Only paired and allowed devices may try, five times; it is never sent, and stored only as a slow hash |
+| Peer tries other ports or computers through us | It can name only a port we offered to it; we connect only to our own computer; everything else is refused and logged |
+| Others on the visitor's network use the tunnel | It listens on 127.0.0.1 only |
+| Peer floods the tunnel | At most 64 connections, with a limit on what each keeps in memory |
 | Peer sends a file named `../../x` | Unsafe names are refused; nothing is overwritten |
 
 ## What it does not do

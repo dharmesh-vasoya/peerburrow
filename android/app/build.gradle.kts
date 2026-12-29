@@ -12,8 +12,8 @@ android {
         applicationId = "com.udppunch.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     buildTypes {
@@ -34,7 +34,7 @@ android {
 // The same tested engine as on Windows and Linux, copied in at build time.
 val engine = tasks.register<Sync>("engine") {
     from(rootDir.parentFile) {
-        include("secure.py", "link.py", "files.py", "keys.py", "mqtt.py", "meet.py", "session.py")
+        include("secure.py", "link.py", "files.py", "keys.py", "mqtt.py", "meet.py", "streams.py", "session.py")
     }
     into(layout.buildDirectory.dir("engine"))
 }

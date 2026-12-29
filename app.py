@@ -3,6 +3,7 @@ import argparse
 import pathlib
 import sys
 import tkinter as tk
+import webbrowser
 from tkinter import filedialog, font, messagebox, ttk
 
 from files import clean
@@ -99,6 +100,8 @@ class App:
         self.pair_button.pack(fill="x")
         self.wake_button = ttk.Button(side, text="Remote wake", command=lambda: self.go("wake"))
         self.wake_button.pack(side="bottom", fill="x")
+        self.web_button = ttk.Button(side, text="Our web servers", command=lambda: self.go("web"))
+        self.web_button.pack(side="bottom", fill="x", pady=(self.px(6), 0), before=self.wake_button)
         self.wake_line = tk.Label(side, font=self.small, bg=SIDE, fg=SOFT, justify="left",
                                   wraplength=self.px(190))
         self.wake_line.pack(side="bottom", anchor="w", pady=(0, self.px(6)))
@@ -174,7 +177,7 @@ class App:
                        state="disabled" if busy and self.session.device != name else "normal").pack(fill="x")
         if not devices:
             tk.Label(self.device_list, text="None yet", font=self.text, bg=SIDE, fg=SOFT).pack(anchor="w")
-        for button in (self.pair_button, self.wake_button):
+        for button in (self.pair_button, self.wake_button, self.web_button):
             button.configure(state="disabled" if busy else "normal")
         on = wake["password_set"] and wake["devices"]
         self.wake_line.configure(text="Can wake this computer: " + ", ".join(wake["devices"]) if on
@@ -293,6 +296,43 @@ class App:
             tk.Label(self.body, font=self.text, bg=PAPER, fg=SOFT, text=(
                 "Shared with a device that wakes us: " + (wake["folder"] or "nothing"))).pack(anchor="w")
 
+    def _web(self):
+        self._heading("Our web servers", "Lets a paired device open a web server that runs on this computer, in its "
+                      "own browser, through the encrypted link. Nobody may until you tick the device. The web "
+                      "server takes such a visitor for somebody at this computer.")
+        self._own_servers(self.body, self.session.devices(), lambda: self.go("web"))
+        name = self._field("web_name", "Name, such as My site")
+        port = self._field("web_port", "Port, such as 80 or 443")
+
+        def add(*_):
+            if self.attempt(self.session.add_web_server, name.get(), port.get()):
+                self.go("web")
+        self._button("web_add", "Add web server", add, True)
+        port.bind("<Return>", add)
+
+    def _own_servers(self, parent, devices, again):
+        """One row for each of our web servers, with a box for each device."""
+        for server in self.session.web_servers():
+            port = server["port"]
+            row = ttk.Frame(parent)
+            row.pack(fill="x", pady=(0, self.px(8)))
+            tk.Label(row, text=f"{server['name']} (port {port})", font=self.bold, bg=PAPER, fg=INK).pack(side="left")
+
+            def remove(port=port):
+                self.attempt(self.session.remove_web_server, port)
+                again()
+            button = ttk.Button(row, text="Remove", command=remove)
+            button.pack(side="right")
+            self.parts["web_remove", port] = button
+            for device in reversed(devices):
+                allowed = tk.BooleanVar(row, device in server["devices"])
+                box = ttk.Checkbutton(row, text=f"{device} may use it", variable=allowed)
+                box.configure(command=lambda p=port, d=device, v=allowed: self.attempt(
+                    self.session.allow_web, p, d, v.get()))
+                box.keep = allowed  # Tk forgets a variable nobody holds
+                box.pack(side="right", padx=self.px(10))
+                self.parts["web_allow", port, device] = box
+
     def _busy(self):
         texts = {"preparing": "Asking public servers for our address.",
                  "calling": "Press Connect on the other device too. If you typed its wake password, just wait.",
@@ -340,6 +380,9 @@ class App:
         chat = ttk.Frame(book, padding=(0, self.px(10)))
         book.add(files, text="Their files")
         book.add(chat, text="Chat")
+        web = ttk.Frame(book, padding=(self.px(10), self.px(12)))
+        book.add(web, text="Web")
+        self.web_shown = None
         row = ttk.Frame(files)
         row.pack(side="bottom", fill="x", pady=(self.px(8), 0))
         tree = ttk.Treeview(files, columns=("size", "status"), selectmode="extended")
@@ -377,8 +420,45 @@ class App:
                        height=4, spacing3=self.px(4))
         talk.tag_configure("who", foreground=SOFT, font=self.small)
         talk.pack(fill="both", expand=True)
-        self.parts.update(entry=entry, talk=talk, book=book)
+        self.parts.update(entry=entry, talk=talk, book=book, web=web)
         self.talk_seen = None
+
+    def _fill_web(self, state):
+        """Their web servers to open, and ours with this device's permission."""
+        now = str((state["offers"], self.session.web_servers()))
+        if now == self.web_shown:
+            return
+        self.web_shown = now
+        web, device = self.parts["web"], state["device"]
+        for child in web.winfo_children():
+            child.destroy()
+
+        def line(text, **options):
+            tk.Label(web, text=text, bg=PAPER, **{"font": self.text, "fg": SOFT, **options}).pack(anchor="w")
+        line(f"Web servers of {device}", font=self.bold, fg=INK)
+        if not state["offers"]:
+            line(f"None. {device} has to add one and allow this device.")
+        for offer in state["offers"]:
+            row = ttk.Frame(web)
+            row.pack(fill="x", pady=(self.px(8), 0))
+            tk.Label(row, text=f"{offer['name']} (port {offer['port']})", font=self.text, bg=PAPER, fg=INK).pack(side="left")
+            button = ttk.Button(row, text="Open in browser", style="Main.TButton",
+                                command=lambda port=offer["port"]: self.attempt(self.browse, port))
+            button.pack(side="right")
+            self.parts["web_open", offer["port"]] = button
+            if offer["url"]:
+                address = ttk.Entry(row, font=self.text, width=36)
+                address.insert(0, offer["url"])
+                address.configure(state="readonly")
+                address.pack(side="right", padx=self.px(10))
+        line("")
+        line("Our web servers", font=self.bold, fg=INK)
+        if not self.session.web_servers():
+            line("None. Add one under \"Our web servers\" while not connected.")
+        self._own_servers(web, [device], lambda: None)
+
+    def browse(self, port):
+        webbrowser.open(self.session.open_web(port))
 
     # -------------------------------------------------------------- refreshing
 
@@ -436,6 +516,7 @@ class App:
             if self.status_shown.get(item["name"]) != text and item["name"] in self.rows:
                 self.status_shown[item["name"]] = text
                 tree.set(self.rows[item["name"]], "status", text)
+        self._fill_web(state)
         seen = (len(state["messages"]), state["messages"][-1] if state["messages"] else None)
         if seen != self.talk_seen:
             self.talk_seen = seen

@@ -1,6 +1,7 @@
 package com.udppunch.app
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -398,12 +399,13 @@ private fun Confirm(state: State, act: (String, Array<Any>, () -> Unit) -> Unit)
 @Composable
 private fun ColumnScope.Live(state: State, act: (String, Array<Any>, () -> Unit) -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    val context = LocalContext.current
     Text(
         "Path: ${state.peer}\n" + if (state.folder.isEmpty()) "We share nothing" else "Shared by us, read only: ${state.folder} (${state.sharedCount} files)",
         Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     TabRow(tab, containerColor = Color.Transparent) {
-        listOf("Files", "Chat", "Activity").forEachIndexed { i, text -> Tab(tab == i, { tab = i }, text = { Text(text) }) }
+        listOf("Files", "Chat", "Web", "Activity").forEachIndexed { i, text -> Tab(tab == i, { tab = i }, text = { Text(text) }) }
     }
     when (tab) {
         0 -> {
@@ -462,6 +464,33 @@ private fun ColumnScope.Live(state: State, act: (String, Array<Any>, () -> Unit)
             Row(Modifier.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(text, { text = it }, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 4)
                 Button({ act("say", arrayOf(text)) { text = "" } }, Modifier.padding(start = 8.dp), enabled = text.isNotBlank()) { Text("Send") }
+            }
+        }
+        2 -> LazyColumn(Modifier.weight(1f).padding(top = 12.dp)) {
+            if (state.offers.isEmpty()) item {
+                Text("No web servers. ${state.device} has to add one and allow this phone.", Modifier.padding(16.dp))
+            }
+            items(state.offers) { offer ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(offer.name, fontWeight = FontWeight.Medium)
+                        Text(
+                            offer.url.ifEmpty { "Port ${offer.port}" }, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Button({
+                        act("open_web", arrayOf(offer.port)) {
+                            val url = Engine.state.value.offers.find { it.port == offer.port }?.url.orEmpty()
+                            if (url.isNotEmpty()) try {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            } catch (_: ActivityNotFoundException) {
+                                // no browser; the address stays on the screen
+                            }
+                        }
+                    }) { Text("Open") }
+                }
+                HorizontalDivider()
             }
         }
         else -> LazyColumn(Modifier.weight(1f)) { items(state.log.reversed()) { LogLine(it) } }

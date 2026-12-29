@@ -19,6 +19,7 @@ data class Entry(val time: String, val text: String)
 data class Message(val mine: Boolean, val text: String, val time: String)
 data class RemoteFile(val name: String, val size: Long)
 data class Download(val status: String, val percent: Int, val note: String)
+data class Offer(val port: Int, val name: String, val url: String)
 data class Wake(val passwordSet: Boolean, val folder: String, val devices: List<String>)
 
 data class State(
@@ -35,6 +36,7 @@ data class State(
     val downloads: Map<String, Download> = emptyMap(),
     val log: List<Entry> = emptyList(),
     val files: List<RemoteFile> = emptyList(),
+    val offers: List<Offer> = emptyList(),
     val devices: List<String> = emptyList(),
     val wake: Wake = Wake(false, "", emptyList()),
 ) {
@@ -106,6 +108,8 @@ object Engine {
             },
             log = json.getJSONArray("log").objects().map { Entry(it.getString("time"), it.getString("text")) },
             files = files,
+            offers = json.getJSONArray("offers").objects()
+                .map { Offer(it.getInt("port"), it.getString("name"), it.getString("url")) },
             devices = JSONArray(read("devices_json")).strings(),
             wake = Wake(wake.getBoolean("password_set"), wake.getString("folder"), wake.getJSONArray("devices").strings()),
         )

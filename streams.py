@@ -136,11 +136,11 @@ class Streams:
             while self.link.state != "closed":
                 for key, mask in self.selector.select(self._wait()):
                     if key.data is None:
-                        self.rung = False
                         try:
                             self._bell.recv(64)
                         except OSError:
                             pass
+                        self.rung = False  # only now: a ring before this is served below
                     elif isinstance(key.data, int):
                         self._visitor(key.fileobj, key.data)
                     elif key.data.number in self.streams:
@@ -368,7 +368,10 @@ class Streams:
             return
         stream = self.streams[number] = Stream(number, None, port, False)
         stream.dirty = True
-        stream.addresses = [(socket.AF_INET, "127.0.0.1")] + [(socket.AF_INET6, "::1")] * socket.has_ipv6
+        # Our own listener on that port would lead back to the peer, round and round.
+        ours = any(sock.getsockname()[1] == port for sock in self.listeners.values())
+        stream.addresses = [(socket.AF_INET, "127.0.0.1")] * (not ours) \
+            + [(socket.AF_INET6, "::1")] * socket.has_ipv6
         self._tell_once(("visit", port), "log", f"the other side is using our web server "
                                                 f"{self.offers[port]} (port {port})")
         self._connect(stream)
