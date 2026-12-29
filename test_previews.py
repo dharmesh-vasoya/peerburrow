@@ -69,6 +69,9 @@ class PictureTest(unittest.TestCase):
         good = photo(300, 200)
         self.assertTrue(read_preview(good, (100, 100)).startswith(b"P6 100 67 255\n"))
         self.assertTrue(read_preview(good, (90, 90), True).startswith(b"P6 90 90 255\n"))
+        self.assertTrue(read_preview(good, (100, 100), zoom=1.2).startswith(b"P6 100 80 255\n"))
+        for middle in ((0, 0), (1, 1), (-5, 9)):
+            self.assertTrue(read_preview(good, (100, 100), zoom=4, middle=middle).startswith(b"P6 100 100 255\n"))
         for bad in (b"", b"x", photo(form="PNG"), photo(BIG + 1, 10), good[:200], os.urandom(3000)):
             self.assertIsNone(read_preview(bad, (100, 100)))
 

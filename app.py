@@ -1,5 +1,8 @@
 """The window for Windows and Linux:  python app.py"""
 import argparse
+import bisect
+import datetime
+import gc
 import pathlib
 import re
 import sys
@@ -10,6 +13,7 @@ from tkinter import filedialog, font, messagebox, ttk
 
 from files import clean
 from keys import KeyProblem, change_settings, load_settings
+from player import ENDED, ERROR, PAUSED, PLAYING, VLC, Player
 from previews import pillow, read_preview
 from session import LIVE, REST, Problem, Session
 from version import VERSION
@@ -42,6 +46,7 @@ class App:
         self.page, self.drawn, self.version, self.log_seen = ("pair", ""), None, -1, None
         self.folder = tk.StringVar(root, load_settings(session.home).get("folder", ""))
         self.parts, self.gallery = {}, None
+        self.volume, self.films = 100, []  # films: videos that VLC still holds a window for
         self._styles()
         root.title(f"PeerBurrow {VERSION}")
         icon = pathlib.Path(__file__).with_name("icon.png")
@@ -59,7 +64,18 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self.close)
         devices = session.devices()
         self.go("device", devices[0]) if devices else self.go("pair")
+        self.sweeps = 0
+        gc.disable()  # see sweep
+        self.sweep()
         self.tick()
+
+    def sweep(self):
+        """Python clears away what is no longer used in whatever thread happens to
+        run. A picture cleared by a network thread waits for the window, and the
+        window may be waiting for that thread. So only the window clears away."""
+        self.sweeps += 1
+        gc.collect(1 if self.sweeps % 20 else 2)
+        self.sweeper = self.root.after(3000, self.sweep)
 
     def px(self, size):
         return round(size * self.scale)
@@ -89,6 +105,15 @@ class App:
         style.configure("TEntry", padding=self.px(6), fieldbackground=PAPER)
         style.configure("TCheckbutton", background=PAPER)
         style.map("TCheckbutton", background=[("active", PAPER)], indicatorcolor=[("selected", ACCENT)])
+        style.configure("TCombobox", padding=self.px(5), arrowsize=self.px(14), background=PAPER)
+        style.map("TCombobox", fieldbackground=[("readonly", PAPER)], foreground=[("readonly", INK)],
+                  selectbackground=[("readonly", PAPER)], selectforeground=[("readonly", INK)])
+        style.configure("TScrollbar", troughcolor=SIDE, background="#b4c2ca", bordercolor=SIDE, lightcolor="#b4c2ca",
+                        darkcolor="#b4c2ca", arrowcolor=SOFT)
+        style.map("TScrollbar", background=[("disabled", SIDE), ("active", SOFT)])
+        style.configure("TScale", troughcolor=LINE, background=ACCENT, bordercolor=LINE, lightcolor=ACCENT,
+                        darkcolor=ACCENT)
+        style.map("TScale", background=[("active", ACCENT_DARK)])
         style.configure("Treeview", rowheight=self.px(28), fieldbackground=PAPER, background=PAPER, borderwidth=0)
         style.map("Treeview", background=[("selected", PALE)], foreground=[("selected", INK)])
         style.configure("Treeview.Heading", font=self.small, foreground=SOFT, background=PAPER, relief="flat",
@@ -584,7 +609,7 @@ class App:
             for i, file in enumerate(files):
                 tree.insert("", "end", iid=str(i), text=clean(file["name"]), values=(size_text(file["size"]), ""))
             self.rows = {name: str(i) for i, name in enumerate(self.names)}
-            self.gallery.show([(file["name"], file["kind"]) for file in files if file["kind"]], len(files))
+            self.gallery.show([(file["name"], file["kind"], file["time"]) for file in files if file["kind"]], len(files))
         for item in state["downloads"]:
             text = {"waiting": "Waiting", "running": f"{item['percent']}%", "saved": "Saved",
                     "paused": "Paused", "failed": f"Not saved: {item['note']}"}[item["status"]]
@@ -611,7 +636,14 @@ class App:
                 "Close", "While the app is closed, no device can wake this computer. Close it?", parent=self.root):
             return
         self.root.after_cancel(self.timer)
+        self.root.after_cancel(self.sweeper)
+        if self.gallery and self.gallery.viewer:
+            self.gallery.viewer.close()
         self.session.shut_down()
+        end = time.monotonic() + 3
+        while self.films and time.monotonic() < end:  # VLC lets go of its window first
+            self.root.update()
+            time.sleep(0.01)
         self.root.destroy()
 
 
@@ -623,20 +655,60 @@ def installed_version():
     return found[1] if found else ""
 
 
+def day_title(seconds, whole_month=False):
+    """As a phone would say it."""
+    if not seconds:
+        return "Without a date"
+    day, today = datetime.date.fromtimestamp(seconds), datetime.date.today()
+    if whole_month:
+        return f"{day:%B} {day.year}"
+    if day in (today, today - datetime.timedelta(1)):
+        return "Today" if day == today else "Yesterday"
+    return f"{day:%A}, {day.day} {day:%B}" if day.year == today.year else f"{day.day} {day:%B} {day.year}"
+
+
+def picks(items):
+    """What the gallery can show: all, one kind, or a folder as an album."""
+    found = {"All": lambda item: True}
+    if len({item[1] for item in items}) > 1:
+        found["Photos"] = lambda item: item[1] == "photo"
+        found["Videos"] = lambda item: item[1] == "video"
+    albums = list(dict.fromkeys(item[0].rpartition("/")[0] for item in items))
+    if len(albums) > 1:
+        for album in filter(None, albums):
+            found[clean(album) + "/"] = lambda item, album=album: item[0].rpartition("/")[0] == album
+    return found
+
+
 class Gallery:
-    """The photos and videos among their files, as a grid. Only what is on the
-    screen is drawn and fetched, so a folder with thousands of photos is fine."""
+    """The photos and videos among their files, newest first, by date. Only what is on
+    the screen is drawn and fetched, so a folder with thousands of photos is fine."""
+
+    SIZES = (70, 105, 150, 210, 300)
 
     def __init__(self, app, frame):
         self.app, self.frame = app, frame
-        self.items, self.drawn, self.offered = [], {}, False
-        self.viewer = None
+        self.all, self.items, self.drawn, self.offered = [], [], {}, False
+        self.places, self.rows, self.tops = [], [], []
+        self.viewer, self.size = None, 2
         px = app.px
-        self.cell, self.gap = px(150), px(8)
+        self.cell, self.gap = px(150), px(3)
+        row = ttk.Frame(frame, padding=(0, px(6)))
+        row.pack(side="top", fill="x")
+        self.pick = tk.StringVar(frame, "All")
+        self.choice = ttk.Combobox(row, textvariable=self.pick, state="readonly", width=24, font=app.text)
+        self.choice.pack(side="left")
+        self.choice.bind("<<ComboboxSelected>>", lambda _: self.choose())
+        self.count = tk.Label(row, font=app.small, bg=PAPER, fg=SOFT)
+        self.count.pack(side="left", padx=px(10))
+        self.larger = ttk.Button(row, text="+", width=2, command=lambda: self.resize(1))
+        self.smaller = ttk.Button(row, text="\u2212", width=2, command=lambda: self.resize(-1))
+        self.larger.pack(side="right")
+        self.smaller.pack(side="right", padx=px(4))
         self.note = tk.Label(frame, font=app.small, bg=PAPER, fg=SOFT, anchor="w", justify="left")
         self.note.pack(side="bottom", fill="x", pady=(px(8), 0))
-        self.canvas = tk.Canvas(frame, bg=PAPER, highlightthickness=0, takefocus=1)
-        bar = ttk.Scrollbar(frame, command=self.canvas.yview)
+        self.canvas = tk.Canvas(frame, bg=PAPER, highlightthickness=0, takefocus=1, yscrollincrement=px(50))
+        bar = ttk.Scrollbar(frame, command=self.look)
         self.canvas.configure(yscrollcommand=bar.set)
         bar.pack(side="right", fill="y")
         self.canvas.pack(fill="both", expand=True)
@@ -645,52 +717,90 @@ class Gallery:
         self.canvas.bind("<MouseWheel>", lambda e: self.scroll(-1 if e.delta > 0 else 1))
         self.canvas.bind("<Button-4>", lambda _: self.scroll(-1))  # Linux
         self.canvas.bind("<Button-5>", lambda _: self.scroll(1))
+        self.canvas.bind("<Control-MouseWheel>", lambda e: self.resize(1 if e.delta > 0 else -1))
+        self.canvas.bind("<Control-Button-4>", lambda _: self.resize(1))
+        self.canvas.bind("<Control-Button-5>", lambda _: self.resize(-1))
+        for key, how in (("<Prior>", ("scroll", -1, "pages")), ("<Next>", ("scroll", 1, "pages")),
+                         ("<Home>", ("moveto", 0)), ("<End>", ("moveto", 1))):
+            self.canvas.bind(key, lambda _, how=how: self.look(*how))
 
     def show(self, items, of):
         """A new list. If most of the folder is photos, it opens as a gallery."""
         book = self.app.parts["book"]
-        self.items = items
+        self.all = sorted(items, key=lambda item: -item[2])
         book.tab(self.frame, state="normal" if items else "hidden", text=f"Media ({len(items)})")
         if of and not self.offered:
             self.offered = True
             if 2 * len(items) >= of:
                 book.select(self.frame)
-        self.note.configure(text="Click a photo to see it large, or a video to play it." if pillow() else
-                            "To see the pictures here, this computer needs Pillow:  "
+        self.note.configure(text="Click a photo to see it large, or a video to play it. Ctrl and the mouse wheel change "
+                                 "the size." if pillow() else "To see the pictures here, this computer needs Pillow:  "
                             + ("pip install pillow" if sys.platform == "win32" else "sudo apt install python3-pil"))
+        self.choose()
+
+    def choose(self):
+        kinds = picks(self.all)
+        if self.pick.get() not in kinds:
+            self.pick.set("All")
+        self.choice.configure(values=list(kinds))
+        self.choice.selection_clear()
+        self.items = [item for item in self.all if kinds[self.pick.get()](item)]
+        videos = sum(item[1] == "video" for item in self.items)
+        self.count.configure(text=", ".join(f"{n} {what}{'s' * (n != 1)}" for n, what in (
+            (len(self.items) - videos, "photo"), (videos, "video")) if n))
+        self.lay_out()
+
+    def resize(self, way):
+        self.size = min(len(self.SIZES) - 1, max(0, self.size + way))
         self.lay_out()
 
     def lay_out(self):
+        """Squares from edge to edge, under a heading for each day or month."""
         self.canvas.delete("all")
-        self.drawn = {}
-        step = self.cell + self.gap
-        self.columns = max(1, (self.canvas.winfo_width() + self.gap) // step)
-        rows = -(-len(self.items) // self.columns)
-        self.canvas.configure(scrollregion=(0, 0, self.columns * step, max(rows * step, self.canvas.winfo_height())),
-                              yscrollincrement=step // 2)
+        self.drawn, self.places, self.rows = {}, [], []
+        width, wanted, head = self.canvas.winfo_width(), self.app.px(self.SIZES[self.size]), self.app.px(44)
+        self.columns = max(2, round((width + self.gap) / (wanted + self.gap)))
+        self.cell = max(8, (width + self.gap) // self.columns - self.gap)
+        step, y, column, day = self.cell + self.gap, 0, 0, None
+        for i, (_, _, seconds) in enumerate(self.items):
+            title = day_title(seconds, self.size < 2)
+            if title != day:
+                y += step if column else 0
+                self.canvas.create_text(self.app.px(4), y + head - self.app.px(10), anchor="sw", text=title,
+                                        font=self.app.bold, fill=INK, tags="day")
+                y, column, day = y + head, 0, title
+            if not column:
+                self.rows.append((y, i))
+            self.places.append((column * step, y))
+            column += 1
+            if column == self.columns:
+                y, column = y + step, 0
+        y += step if column else 0
+        self.tops = [row[0] for row in self.rows]
+        self.canvas.configure(scrollregion=(0, 0, width, max(y, self.canvas.winfo_height())))
+        self.fill()
+
+    def look(self, *how):
+        self.canvas.yview(*how)
         self.fill()
 
     def scroll(self, way):
-        self.canvas.yview_scroll(way, "units")
-        self.fill()
-
-    def place(self, i):
-        step = self.cell + self.gap
-        return i % self.columns * step, i // self.columns * step
+        self.look("scroll", way, "units")
 
     def fill(self):
         if not self.items or not self.canvas.winfo_viewable():
             return
-        step = self.cell + self.gap
         top = self.canvas.canvasy(0)
-        first = max(0, int(top // step)) * self.columns
-        seen = range(first, min(len(self.items), int((top + self.canvas.winfo_height()) // step + 1) * self.columns))
+        first = bisect.bisect_right(self.tops, top - self.cell)
+        last = bisect.bisect_left(self.tops, top + self.canvas.winfo_height())
+        begin = self.rows[first][1] if first < len(self.rows) else len(self.items)
+        seen = range(begin, self.rows[last][1] if last < len(self.rows) else len(self.items))
         for i in [i for i in self.drawn if i not in seen]:
             self.canvas.delete(f"tile{i}")
             del self.drawn[i]
         for i in seen:
-            name, kind = self.items[i]
-            x, y = self.place(i)
+            name, kind, _ = self.items[i]
+            x, y = self.places[i]
             if i not in self.drawn:
                 self.drawn[i] = None
                 self.canvas.create_rectangle(x, y, x + self.cell, y + self.cell, fill=SIDE, outline="", tags=f"tile{i}")
@@ -701,22 +811,27 @@ class Gallery:
                     self.canvas.create_image(x, y, anchor="nw", image=self.drawn[i], tags=f"tile{i}")
                 else:
                     self.drawn[i] = ""
-                    self.canvas.create_text(x + self.cell // 2, y + self.cell // 2, width=self.cell - self.gap,
+                    self.canvas.create_text(x + self.cell // 2, y + self.cell // 2, width=self.cell - 4 * self.gap,
                                             justify="center", font=self.app.small, fill=SOFT, tags=f"tile{i}",
                                             text=clean(name.rpartition("/")[2])[:60])
                 if kind == "video":
-                    self.canvas.create_text(x + self.gap, y + self.cell - self.gap, anchor="sw", text="\u25b6 Video",
-                                            font=self.app.small, fill="white" if ppm else ACCENT, tags=f"tile{i}")
+                    side = self.app.px(20)
+                    x, y = x + 2 * self.gap, y + self.cell - 2 * self.gap - side
+                    self.canvas.create_rectangle(x, y, x + side, y + side, fill=INK, outline="", tags=f"tile{i}")
+                    self.canvas.create_text(x + side // 2, y + side // 2, text="\u25b6", font=self.app.small,
+                                            fill="white", tags=f"tile{i}")
 
     def click(self, event):
-        step = self.cell + self.gap
-        column, across = divmod(int(self.canvas.canvasx(event.x)), step)
-        row, down = divmod(int(self.canvas.canvasy(event.y)), step)
-        i = row * self.columns + column
-        if column < self.columns and across < self.cell and down < self.cell and i < len(self.items):
-            if self.viewer:
-                self.viewer.close()
-            self.viewer = Viewer(self, i)
+        self.canvas.focus_set()
+        across, down = self.canvas.canvasx(event.x), self.canvas.canvasy(event.y)
+        row = bisect.bisect_right(self.tops, down) - 1
+        i = self.rows[row][1] + int(across // (self.cell + self.gap)) if row >= 0 else len(self.items)
+        if i < len(self.items):
+            x, y = self.places[i]
+            if x <= across < x + self.cell and y <= down < y + self.cell:
+                if self.viewer:
+                    self.viewer.close()
+                self.viewer = Viewer(self, i)
 
     def tick(self, state):
         self.fill()
@@ -725,7 +840,7 @@ class Gallery:
 
 
 class Viewer:
-    """One photo, as large as its window."""
+    """One photo or video, as large as its window."""
 
     def __init__(self, gallery, index):
         self.gallery, self.app, self.index = gallery, gallery.app, index
@@ -734,24 +849,53 @@ class Viewer:
         self.top = top = tk.Toplevel(app.root, bg=INK)
         top.geometry(f"{px(900)}x{px(700)}")
         top.minsize(px(420), px(320))
-        row = ttk.Frame(top, padding=px(10))
+        self.row = row = ttk.Frame(top, padding=px(10))
         row.pack(side="bottom", fill="x")
         self.back = ttk.Button(row, text="Previous", command=lambda: self.move(-1))
         self.next = ttk.Button(row, text="Next", command=lambda: self.move(1))
         self.save = ttk.Button(row, style="Main.TButton", command=lambda: app.attempt(app.session.get, self.name))
-        self.play = ttk.Button(row, text="Play in browser", style="Main.TButton", command=lambda: app.attempt(self.start))
-        for button in (self.back, self.next, self.play, self.save):
+        self.film, self.stage, self.played, self.held = None, None, False, False
+        self.here = ttk.Button(row, text="Play", style="Main.TButton", command=self.play_here)
+        self.play = ttk.Button(row, text="Play in browser", command=lambda: app.attempt(self.start),
+                               style="TButton" if VLC.available() else "Main.TButton")
+        for button in (self.back, self.next, self.save):
             button.pack(side="left", padx=(0, px(8)))
         self.label = tk.Label(row, font=app.small, bg=PAPER, fg=SOFT, anchor="w")
         self.label.pack(side="left", fill="x", expand=True)
+        self.bar = bar = ttk.Frame(top, padding=(px(10), px(10), px(10), 0))  # only while a video plays
+        self.pause = ttk.Button(bar, text="Pause", width=8, command=self.toggle)
+        self.pause.pack(side="left")
+        self.clock = tk.Label(bar, font=app.small, bg=PAPER, fg=INK, text="0:00 / 0:00")
+        self.clock.pack(side="left", padx=px(10))
+        self.wide = ttk.Button(bar, text="Full screen", command=self.full)
+        self.wide.pack(side="right")
+        self.loud = ttk.Scale(bar, from_=0, to=100, length=px(90), value=app.volume)
+        self.loud.pack(side="right", padx=px(10))
+        tk.Label(bar, text="Volume", font=app.small, bg=PAPER, fg=SOFT).pack(side="right")
+        self.line = ttk.Scale(bar, from_=0, to=1)
+        self.line.pack(side="left", fill="x", expand=True)
+        for scale, moved, let_go in ((self.line, self.point, self.jump), (self.loud, self.volume, self.volume)):
+            scale.bind("<Button-1>", moved)
+            scale.bind("<B1-Motion>", moved)
+            scale.bind("<ButtonRelease-1>", let_go)
         self.screen = tk.Label(top, bg=INK, fg="white", font=app.text)
         self.screen.pack(fill="both", expand=True)
         self.screen.pack_propagate(False)
         self.screen.bind("<Configure>", lambda _: self.draw(True))
+        for button, way in (("<MouseWheel>", 0), ("<Button-4>", 1), ("<Button-5>", -1)):
+            top.bind(button, lambda e, way=way: self.zoom_by(way or (1 if e.delta > 0 else -1), e))
+        for key, way in (("<plus>", 1), ("<KP_Add>", 1), ("<minus>", -1), ("<KP_Subtract>", -1)):
+            top.bind(key, lambda _, way=way: self.zoom_by(way))
+        self.screen.bind("<Double-Button-1>", lambda e: self.zoom_by(3 if self.zoom == 1 else -99, e))
+        self.screen.bind("<Button-1>", self.grab)
+        self.screen.bind("<B1-Motion>", self.drag)
         for key, way in (("<Left>", -1), ("<Right>", 1)):
-            top.bind(key, lambda _, way=way: self.move(way))
-        top.bind("<Escape>", lambda _: self.close())
-        top.bind("<Destroy>", lambda e: e.widget is top and self.closed())
+            top.bind(key, lambda _, way=way: self.film.jump(self.film.time + way * 10000) if self.film
+                     else self.move(way))
+        top.bind("<Escape>", lambda _: self.full() if top.attributes("-fullscreen") else self.close())
+        top.bind("<F11>", lambda _: self.full())
+        top.bind("<space>", self.space)
+        top.protocol("WM_DELETE_WINDOW", self.close)
         top.focus_set()
         self.move(0)
 
@@ -760,20 +904,175 @@ class Viewer:
         return self.items[self.index][0]
 
     def start(self):
-        webbrowser.open(self.app.session.play(self.name))
+        address = self.app.session.play(self.name)
+        self.stop()
+        webbrowser.open(address)
+
+    # ------------------------------------------------------- a video in here
+
+    def play_here(self):
+        try:
+            reader = self.app.session.play_here(self.name)
+        except Problem as problem:
+            self.screen.configure(image="", text=str(problem))
+            return
+        self.stop()
+        self.stage = tk.Frame(self.top, bg="black")
+        self.screen.pack_forget()
+        self.here.pack_forget()
+        self.bar.pack(side="bottom", fill="x")
+        self.stage.pack(fill="both", expand=True)
+        self.stage.bind("<Double-Button-1>", lambda _: self.full())
+        self.stage.bind("<Button-1>", lambda _: self.top.focus_set())
+        self.stage.update_idletasks()
+        self.played = self.held = False
+        self.film = Player(self.stage.winfo_id(), reader, self.name, self.app.volume)
+        self.app.films.append(self.film)
+        self.follow(self.film)
+
+    def follow(self, film):
+        """Keeps the controls at the place of the video."""
+        if film is not self.film:
+            return
+        state = film.state
+        if state == PLAYING and not self.played:
+            self.played = True
+            film.set_volume(self.app.volume)  # there is no sound to set before it plays
+        if state == ERROR or state == ENDED and not self.played:
+            self.stop()
+            self.shown = "none"
+            self.screen.configure(image="", text="This video cannot be played here. Try the browser, or download it.")
+            return
+        self.pause.configure(text="Play" if state in (PAUSED, ENDED) else "Pause")
+        now, length = film.length if state == ENDED else film.time, film.length
+        if length and not self.held:
+            self.line.configure(to=length, value=now)
+            self.clock.configure(text=f"{clock(now)} / {clock(length)}")
+        elif not self.played:
+            self.clock.configure(text="Loading")
+        self.top.after(200, self.follow, film)
+
+    def toggle(self):
+        if self.film:
+            state = self.film.state
+            self.film.again() if state == ENDED else self.film.pause(state != PAUSED)
+
+    def space(self, event):
+        if self.film and not isinstance(event.widget, ttk.Button):  # a button takes the key itself
+            self.toggle()
+
+    def point(self, event):
+        scale = event.widget
+        part = min(1, max(0, event.x / max(1, scale.winfo_width())))
+        scale.configure(value=part * float(scale.cget("to")))
+        if scale is self.line:
+            self.held = True
+            self.clock.configure(text=f"{clock(scale.get())} / {clock(scale.cget('to'))}")
+        return "break"
+
+    def jump(self, _):
+        self.held = False
+        if self.film and self.film.length:
+            if self.film.state == ENDED:
+                self.film.again()
+            self.film.jump(self.line.get())
+        return "break"
+
+    def volume(self, event):
+        self.point(event)
+        self.app.volume = round(self.loud.get())
+        if self.film:
+            self.film.set_volume(self.app.volume)
+        return "break"
+
+    def full(self):
+        wide = not self.top.attributes("-fullscreen")
+        if self.film or self.shown == "big" or not wide:
+            self.top.attributes("-fullscreen", wide)
+            self.wide.configure(text="Leave full screen" if wide else "Full screen")
+            if wide:
+                self.row.pack_forget()
+            else:
+                self.row.pack(side="bottom", fill="x", before=self.bar if self.film else self.screen)
+
+    def stop(self, then=lambda: None):
+        """Ends the video. Its part of the window goes when VLC has let go of it."""
+        film, stage, self.film, self.stage = self.film, self.stage, None, None
+        if not film:
+            then()
+            return
+        film.close()
+        stage.pack_forget()
+        self.bar.pack_forget()
+        self.screen.pack(fill="both", expand=True)
+        self.buttons()
+        if self.top.attributes("-fullscreen"):
+            self.full()
+
+        def wait():
+            if not film.finished.is_set():
+                self.app.root.after(20, wait)
+                return
+            self.app.films.remove(film)
+            stage.destroy()
+            then()
+        wait()
+
+    def buttons(self):
+        for button in (self.here, self.play):
+            button.pack_forget()
+        if self.items[self.index][1] == "video":
+            for button in (self.here, self.play) if VLC.available() else (self.play,):
+                button.pack(side="left", padx=(0, self.app.px(8)), before=self.save)
 
     def move(self, way):
+        self.stop()
         self.index = min(len(self.items) - 1, max(0, self.index + way))
         self.back.configure(state="normal" if self.index else "disabled")
         self.next.configure(state="normal" if self.index < len(self.items) - 1 else "disabled")
         self.top.title(clean(self.name))
-        if self.items[self.index][1] == "video":
-            self.play.pack(side="left", padx=(0, self.app.px(8)), before=self.save)
-        else:
-            self.play.pack_forget()
-        self.label.configure(text=f"{self.index + 1} of {len(self.items)}   {clean(self.name)}")
+        self.buttons()
+        self.label.configure(text=f"{self.index + 1} of {len(self.items)}   {clean(self.name)}   "
+                                  + day_title(self.items[self.index][2]))
         self.shown = self.image = None  # which size is drawn: None, "small", "big" or "none"
+        self.zoom, self.middle, self.whole = 1, (0.5, 0.5), None
         self.draw()
+
+    # ------------------------------------------------------- a closer look
+
+    def scale(self):
+        """Points on the screen for each point of the photo."""
+        room = self.screen.winfo_width(), self.screen.winfo_height()
+        return min(1, room[0] / self.whole[0], room[1] / self.whole[1]) * self.zoom
+
+    def zoom_by(self, steps, event=None):
+        """What is under the mouse stays there."""
+        if self.film or self.shown != "big":
+            return
+        before = self.scale()
+        self.zoom = min(8, max(1, self.zoom * 1.25 ** steps)) if steps > -99 else 1
+        after = self.scale()
+        away = (0, 0)
+        if event and event.widget is self.screen:
+            away = event.x - self.screen.winfo_width() / 2, event.y - self.screen.winfo_height() / 2
+        self.move_to([at + far / side * (1 / before - 1 / after)
+                      for at, far, side in zip(self.middle, away, self.whole)])
+
+    def move_to(self, middle):
+        room, scale = (self.screen.winfo_width(), self.screen.winfo_height()), self.scale()
+        half = [min(0.5, size / scale / side / 2) for size, side in zip(room, self.whole)]
+        self.middle = tuple(min(1 - edge, max(edge, at)) for at, edge in zip(middle, half))
+        self.draw(True)
+
+    def grab(self, event):
+        self.top.focus_set()
+        self.held_at = event.x, event.y, self.middle
+
+    def drag(self, event):
+        if self.zoom > 1 and self.shown == "big":
+            x, y, middle = self.held_at
+            self.move_to([at - far / side / self.scale() for at, far, side in
+                          zip(middle, (event.x - x, event.y - y), self.whole)])
 
     def draw(self, again=False):
         if again:
@@ -788,12 +1087,20 @@ class Viewer:
             return
         if kind == self.shown:
             return
-        ppm = read_preview(data, box)
+        if kind == "big" and not self.whole and (full := read_preview(data, (9999, 9999))):
+            self.whole = tuple(map(int, full[:20].split()[1:3]))
+        ppm = read_preview(data, box, zoom=self.zoom, middle=self.middle)
         self.shown = "none" if big == b"" else kind
         self.image = tk.PhotoImage(master=self.top, data=ppm) if ppm else None
-        self.screen.configure(image=self.image or "", text="" if ppm else ("Press Play. If the browser cannot play this kind of video, download it."
-                                                                           if self.items[self.index][1] == "video" else
-                                                                           "No preview. You can still download the file."))
+        self.screen.configure(image=self.image or "", text="" if ppm else self.advice())
+
+    def advice(self):
+        if self.items[self.index][1] != "video":
+            return "No preview. You can still download the file."
+        if VLC.available():
+            return "Press Play."
+        return ("Press \"Play in browser\". To play videos in this window, install VLC and start PeerBurrow again.\n"
+                "If the browser cannot play this kind of video, download it.")
 
     def tick(self, state):
         self.draw()
@@ -802,11 +1109,16 @@ class Viewer:
                                   "saved": "Saved", "paused": "Paused", "failed": "Not saved"}[download["status"]])
 
     def close(self):
-        self.top.destroy()
-
-    def closed(self):
         if self.gallery.viewer is self:
             self.gallery.viewer = None
+        self.top.withdraw()
+        self.stop(self.top.destroy)
+
+
+def clock(milliseconds):
+    minutes, seconds = divmod(int(float(milliseconds)) // 1000, 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
 
 
 def session_call(app, name, *arguments):

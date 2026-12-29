@@ -90,6 +90,63 @@ class MediaShare:
                 self.places.release()
 
 
+class Reader:
+    """A video of the peer like a file, for a player in this program. One thread
+    reads and seeks; close() may come from another and ends a read that waits."""
+
+    def __init__(self, server, file):
+        self.server, self.file, self.size = server, file, file[1]
+        self.place, self.source, self.closed = 0, None, False
+
+    def _keep(self, sock):
+        self.source = sock
+        if self.closed:
+            self._drop()
+        return not self.closed
+
+    def _drop(self):
+        source, self.source = self.source, None
+        if source:
+            try:
+                source.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            source.close()
+
+    def seek(self, place):
+        if self.closed or not 0 <= place <= self.size:
+            return False
+        if place != self.place:
+            self._drop()
+            self.place = place
+        return True
+
+    def read(self, length):
+        """Some bytes, or none at the end."""
+        length = min(length, self.size - self.place)
+        for _ in range(3):  # a stream that broke is asked for again from here
+            if self.closed or not length:
+                break
+            source = self.source or self.server.open(self.file, self.place, self.size - self.place, self._keep)
+            if not source:
+                break
+            try:
+                data = source.recv(length)
+            except OSError:
+                data = b""
+            if data:
+                self.place += len(data)
+                return data
+            self._drop()
+        if length:
+            raise OSError("the video does not arrive")
+        return b""
+
+    def close(self):
+        self.closed = True
+        self._drop()
+
+
 class MediaServer:
     """The side that looks: a small web server for the player on this device."""
 
@@ -133,14 +190,17 @@ class MediaServer:
             self.names.clear()
             threading.Thread(target=lambda: (self.server.shutdown(), self.server.server_close()), daemon=True).start()
 
-    def _open(self, file, start, length):
-        """A socket that brings these bytes, or None."""
+    def open(self, file, start, length, keep=lambda sock: True):
+        """A socket that brings these bytes, or None. keep(sock) hears of it before
+        the first wait, and says whether anybody still wants it."""
         end = time.monotonic() + 8
         while time.monotonic() < end and not self.closed:
             number, listed = self.files.current
             if file not in listed:
                 return None
             sock = self.streams.connect(MEDIA_PORT)
+            if not keep(sock):
+                return None
             try:
                 sock.settimeout(90)  # longer than the link needs to come back
                 sock.sendall(b"%d %d %d %d\n" % (number, listed.index(file), start, length))
@@ -175,7 +235,7 @@ class MediaServer:
                 request.send_header("Content-Length", "0")
                 request.end_headers()
                 return
-        source = self._open(file, start, stop - start) if body and size else None
+        source = self.open(file, start, stop - start) if body and size else None
         if body and size and not source:
             request.send_error(502)
             return

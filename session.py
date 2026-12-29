@@ -16,7 +16,7 @@ import time
 from files import RECEIVED, Files, Interrupted, NoAnswer, TransferError, clean, why_not_share
 from keys import NAME, change_settings, load_identity, load_peers, load_settings, save_peers
 from link import STUN_SERVERS, Link, local_addresses, main_address, resolve
-from media import MediaServer, MediaShare
+from media import MediaServer, MediaShare, Reader
 from meet import BROKERS, MIN_PASSWORD, Meet, password_key, wake_proof
 from previews import NoPreview, Previews, Stale, media_kind
 from streams import MAX_OFFERS, Streams
@@ -101,7 +101,10 @@ class Session:
 
     def remote_files(self):
         with self.lock:
-            return [{"name": name, "size": size, "kind": media_kind(name)} for name, size, _ in self.remote]
+            return [{"name": name, "size": size, "kind": media_kind(name),
+                     # in seconds; 0 if it makes no sense, it comes from the peer
+                     "time": changed // 10 ** 9 if 0 < changed < 4 * 10 ** 18 else 0}
+                    for name, size, changed in self.remote]
 
     def remote_files_json(self):
         return json.dumps(self.remote_files())
@@ -561,6 +564,14 @@ class Session:
 
     def play(self, name):
         """The address where a player on this device finds a video of the peer."""
+        player, file = self._playable(name)
+        return player.address(file)
+
+    def play_here(self, name):
+        """The same video for a player inside this program."""
+        return Reader(*self._playable(name))
+
+    def _playable(self, name):
         with self.lock:
             file, link = self._remote_by_name.get(name), self.link
             if self.phase not in LIVE or not file:
@@ -571,7 +582,7 @@ class Session:
                 raise Problem(f"To play videos, {self.device} needs version 1.3 or newer. You can download it.")
             if not self.player:
                 self.player = MediaServer(link.files, link.streams)
-            return self.player.address(file)
+            return self.player, file
 
     def refresh(self):
         """Asks for the other side's list of files."""

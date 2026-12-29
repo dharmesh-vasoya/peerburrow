@@ -1,4 +1,6 @@
 """Presses the real buttons of the window, against a second app without one."""
+import datetime
+import gc
 import os
 import pathlib
 import tempfile
@@ -12,11 +14,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import session as session_module
 import app as app_module
-from app import App, installed_version
+from app import App, day_title, installed_version, picks
+from test_player import film
 from version import VERSION
 from keys import save_peers
 from link import local_addresses
 from session import Session
+from player import PLAYING, VLC
 from previews import pillow
 from test_previews import photo
 from test_meet import PASSWORD, Server
@@ -55,6 +59,9 @@ class AppTest(unittest.TestCase):
             self.app.session.set_wake_password("")
             self.app.close()
             self.assertEqual(self.failures, [])
+            del self.app, self.root
+            gc.collect()  # this window's pictures, before another thread meets them
+            gc.enable()
 
     def until(self, check, seconds=10):
         end = time.monotonic() + seconds
@@ -230,6 +237,9 @@ class AppTest(unittest.TestCase):
         (share / "broken.jpg").write_bytes(b"no picture")
         (share / "clip.mp4").write_bytes(b"no video")
         (share / "note.txt").write_bytes(b"x")
+        now = time.time()
+        for i, name in enumerate([*(f"IMG_{i:03}.jpg" for i in range(60)), "broken.jpg", "clip.mp4"]):
+            os.utime(share / name, (now - i, now - i))                     # newest first
         app.folder.set(str(self.homes[0] / "share"))  # downloads go in there, not to the real Downloads
         app.go("device", "other")
         app.parts["connect"].invoke()
@@ -247,12 +257,31 @@ class AppTest(unittest.TestCase):
         gallery.canvas.yview_moveto(0)
         gallery.fill()
 
+        self.assertEqual([item[0] for item in gallery.items[:2]], ["IMG_000.jpg", "IMG_001.jpg"])
+        columns = gallery.columns
+        gallery.larger.invoke()
+        self.assertLess(gallery.columns, columns)
+        gallery.smaller.invoke()
+        self.assertEqual((gallery.columns, gallery.places[0][0]), (columns, 0))
+        self.assertLessEqual(gallery.canvas.winfo_width() - columns * (gallery.cell + gallery.gap), columns)
+        gallery.pick.set("Videos")
+        gallery.choose()
+        self.assertEqual((len(gallery.items), gallery.count["text"]), (1, "1 video"))
+        gallery.pick.set("All")
+        gallery.choose()
+
         class At:
-            x, y = 20, 20
+            x, y = 20, gallery.places[0][1] + 20
         gallery.click(At)
         viewer = gallery.viewer
         self.until(lambda: viewer.shown == "big")
         self.shot("11-viewer", viewer.top)
+        viewer.zoom_by(5)
+        self.assertEqual((viewer.zoom > 3, viewer.middle, viewer.shown), (True, (0.5, 0.5), "big"))
+        viewer.move_to((0, 0))
+        self.assertTrue(0 < viewer.middle[0] < 0.4 and 0 < viewer.middle[1] < 0.4, viewer.middle)
+        viewer.zoom_by(-99)
+        self.assertEqual((viewer.zoom, viewer.middle), (1, (0.5, 0.5)))
         viewer.next.invoke()
         self.assertIn("IMG_001", viewer.label["text"])
         self.until(lambda: viewer.shown == "big")
@@ -275,6 +304,8 @@ class AppTest(unittest.TestCase):
         threading.Thread(target=lambda: got.append(urllib.request.urlopen(opened[0], timeout=8).read())).start()
         self.until(lambda: got == [b"no video"])
         self.until(lambda: any("window is playing clip.mp4" in entry["text"] for entry in other.log))
+        if VLC.available():
+            self.play_in_the_window(viewer, share)
         viewer.close()
         self.assertIsNone(gallery.viewer)
         gallery.click(At)
@@ -285,6 +316,77 @@ class AppTest(unittest.TestCase):
         self.assertRaises(OSError, urllib.request.urlopen, opened[0], timeout=3)
         self.until(lambda: "connect" in app.parts)
         self.assertIsNone(app.gallery)
+
+    def play_in_the_window(self, viewer, share):
+        class At:
+            widget, x, y = viewer.line, viewer.line.winfo_reqwidth(), 5
+        viewer.here.invoke()                                               # still "no video" in there
+        self.until(lambda: "cannot be played here" in viewer.screen["text"])
+        self.assertTrue(viewer.here.winfo_manager())
+        (share / "clip.avi").write_bytes(film(8))
+        os.utime(share / "clip.avi", (time.time() - 9999,) * 2)
+        self.sessions[1].refresh()
+        self.sessions[0].refresh()
+        self.until(lambda: "clip.avi" in [item[0] for item in self.app.gallery.items])
+        viewer = self.app.gallery.viewer or viewer
+        viewer.items = self.app.gallery.items
+        viewer.index = [item[0] for item in viewer.items].index("clip.avi")
+        viewer.move(0)
+        self.app.volume = 0
+        viewer.here.invoke()
+        self.until(lambda: viewer.film.state == PLAYING and viewer.clock["text"].endswith("/ 0:08"))
+        self.shot("12-video", viewer.top)
+        viewer.pause.invoke()
+        self.until(lambda: viewer.pause["text"] == "Play")
+        viewer.pause.invoke()
+        At.x = viewer.line.winfo_width() * 3 // 4
+        viewer.point(At)
+        viewer.jump(At)
+        self.until(lambda: viewer.film.time > 5500)
+        viewer.move(-1)                                                    # ends it, the photo is back
+        self.assertIsNone(viewer.film)
+        self.until(lambda: not self.app.films and viewer.screen.winfo_manager())
+        viewer.move(1)
+        viewer.here.invoke()                                               # closed while it starts
+
+    def test_only_the_window_clears_away(self):
+        """Otherwise a network thread could wait for the window, and the window for it."""
+        where = []
+
+        class Old:
+            def __del__(self):
+                where.append(threading.current_thread())
+
+        def drop():
+            old = Old()
+            old.itself = old
+        drop()
+
+        def work():
+            rubbish = []
+            for _ in range(200_000):
+                rubbish.append([])
+        thread = threading.Thread(target=work)
+        thread.start()
+        thread.join()
+        self.assertEqual(where, [])
+        self.app.root.after_cancel(self.app.sweeper)
+        self.app.sweeps = 19
+        self.app.sweep()
+        self.assertEqual(where, [threading.main_thread()])
+
+    def test_dates_and_albums(self):
+        now = datetime.datetime.now().replace(hour=12)
+        self.assertEqual(day_title(now.timestamp()), "Today")
+        self.assertEqual(day_title((now - datetime.timedelta(1)).timestamp()), "Yesterday")
+        self.assertEqual(day_title(datetime.datetime(2020, 3, 5, 12).timestamp()), "5 March 2020")
+        self.assertEqual(day_title(datetime.datetime(2020, 3, 5, 12).timestamp(), True), "March 2020")
+        self.assertEqual(day_title(0), "Without a date")
+        items = [("a.jpg", "photo", 3), ("trip/b.jpg", "photo", 2), ("trip/c.mp4", "video", 1)]
+        found = {name: [item[0] for item in items if fits(item)] for name, fits in picks(items).items()}
+        self.assertEqual(found, {"All": ["a.jpg", "trip/b.jpg", "trip/c.mp4"], "Photos": ["a.jpg", "trip/b.jpg"],
+                                 "Videos": ["trip/c.mp4"], "trip/": ["trip/b.jpg", "trip/c.mp4"]})
+        self.assertEqual(list(picks(items[:1])), ["All"])
 
     def test_says_when_the_window_is_older_than_its_files(self):
         self.assertIn(VERSION, self.root.title())

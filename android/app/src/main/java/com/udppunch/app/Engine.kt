@@ -19,7 +19,8 @@ import org.json.JSONObject
 
 data class Entry(val time: String, val text: String)
 data class Message(val mine: Boolean, val text: String, val time: String)
-data class RemoteFile(val name: String, val size: Long, val kind: String)
+/** time: when it was last changed, in seconds, or 0. */
+data class RemoteFile(val name: String, val size: Long, val kind: String, val time: Long)
 data class Download(val status: String, val percent: Int, val note: String)
 data class Offer(val port: Int, val name: String, val url: String)
 data class Wake(val passwordSet: Boolean, val folder: String, val devices: List<String>, val remembered: List<String> = emptyList())
@@ -125,7 +126,7 @@ object Engine {
         val files = when {
             !live -> emptyList()
             now == version -> state.value.files
-            else -> JSONArray(read("remote_files_json")).objects().map { RemoteFile(it.getString("name"), it.getLong("size"), it.getString("kind")) }
+            else -> JSONArray(read("remote_files_json")).objects().map { RemoteFile(it.getString("name"), it.getLong("size"), it.getString("kind"), it.getLong("time")) }
         }
         version = if (live) now else -1
         state.value = State(

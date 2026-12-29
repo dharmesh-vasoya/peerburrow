@@ -16,19 +16,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,11 +35,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
@@ -53,20 +44,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.launch
 
 private val Light = lightColorScheme(
@@ -92,7 +70,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun downloadText(download: Download?, none: String) = when (download?.status) {
+fun downloadText(download: Download?, none: String) = when (download?.status) {
     "running" -> "${download.percent}%"
     "waiting" -> "Waiting"
     "saved" -> "Saved"
@@ -101,7 +79,7 @@ private fun downloadText(download: Download?, none: String) = when (download?.st
     else -> none
 }
 
-private fun sizeText(size: Long): String {
+fun sizeText(size: Long): String {
     var value = size.toDouble()
     if (value < 1000) return "$size bytes"
     for (unit in listOf("KB", "MB")) {
@@ -144,6 +122,8 @@ fun Punch() {
         FolderCard(folder, { pick.launch(null) }) { folder = ""; store.edit().remove("folder").apply() }
     }
     BackHandler(state.resting && page != "home") { page = "home"; problem = "" }
+    val opened = remember { Opened() }
+    LaunchedEffect(state.live) { if (!state.live) opened.name = "" }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -159,7 +139,7 @@ fun Punch() {
                 ) { Text(problem, Modifier.padding(14.dp), color = MaterialTheme.colorScheme.onErrorContainer) }
             }
             when {
-                state.live -> Live(state, act)
+                state.live -> Live(state, opened, act)
                 state.phase == "code" -> Code(state, act)
                 state.phase == "confirm" -> Confirm(state, act)
                 state.phase == "starting" || !state.resting -> Busy(state, act)
@@ -171,6 +151,7 @@ fun Punch() {
             }
         }
     }
+    if (state.live && opened.name.isNotEmpty()) Viewer(opened, state, act)
 }
 
 @Composable
@@ -453,14 +434,14 @@ private fun Confirm(state: State, act: (String, Array<Any>, () -> Unit) -> Unit)
 }
 
 @Composable
-private fun ColumnScope.Live(state: State, act: (String, Array<Any>, () -> Unit) -> Unit) {
+private fun ColumnScope.Live(state: State, opened: Opened, act: (String, Array<Any>, () -> Unit) -> Unit) {
     val photos = remember(state.files) { state.files.filter { it.kind.isNotEmpty() } }
     val tabs = if (photos.isEmpty()) listOf("Files", "Chat", "Web", "Log") else listOf("Media", "Files", "Chat", "Web", "Log")
     var picked by rememberSaveable { mutableStateOf("") }
     // Until somebody picks a tab: a folder that is mostly photos opens as a gallery.
     val tab = if (picked in tabs) picked else if (photos.isNotEmpty() && 2 * photos.size >= state.files.size) "Media" else "Files"
     val context = LocalContext.current
-    Text(
+    if (tab != "Media") Text( // the gallery needs the room
         "Path: ${state.peer}\n" + if (state.folder.isEmpty()) "We share nothing" else "Shared by us, read only: ${state.folder} (${state.sharedCount} files)",
         Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -472,7 +453,7 @@ private fun ColumnScope.Live(state: State, act: (String, Array<Any>, () -> Unit)
         for (name in tabs) Tab(tab == name, { picked = name }, text = { Text(name, maxLines = 1, softWrap = false) })
     }
     when (tab) {
-        "Media" -> Gallery(photos, state, act)
+        "Media" -> Gallery(photos, opened)
         "Files" -> {
             LazyColumn(Modifier.weight(1f)) {
                 if (state.files.isEmpty()) item { Text("No files here.", Modifier.padding(16.dp)) }
@@ -552,111 +533,5 @@ private fun ColumnScope.Live(state: State, act: (String, Array<Any>, () -> Unit)
             }
         }
         else -> LazyColumn(Modifier.weight(1f)) { items(state.log.reversed()) { LogLine(it) } }
-    }
-}
-
-/** A picture of the other device's file, or its name while there is none. */
-@Composable
-private fun Preview(file: RemoteFile, big: Boolean, modifier: Modifier, scale: ContentScale) {
-    var picture by remember(file, big) { mutableStateOf<ImageBitmap?>(null) }
-    var none by remember(file, big) { mutableStateOf(false) }
-    LaunchedEffect(file, big) {
-        picture = Engine.preview(file.name, big)?.asImageBitmap()
-        none = picture == null
-    }
-    Box(modifier, Alignment.Center) {
-        val ready = picture
-        if (ready != null) Image(ready, file.name, Modifier.fillMaxSize(), contentScale = scale)
-        else if (none) Text(
-            if (big && file.kind == "video") "" else if (big) "No preview. You can still download the file." else file.name.substringAfterLast('/'),
-            Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis,
-        ) else if (big) CircularProgressIndicator()
-        if (file.kind == "video") Text(
-            "\u25B6 Video", Modifier.align(Alignment.BottomStart).padding(6.dp)
-                .background(Color(0x99000000), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
-            color = Color.White, style = MaterialTheme.typography.labelSmall,
-        )
-    }
-}
-
-@Composable
-private fun ColumnScope.Gallery(photos: List<RemoteFile>, state: State, act: (String, Array<Any>, () -> Unit) -> Unit) {
-    var open by rememberSaveable { mutableStateOf("") }
-    LazyVerticalGrid(
-        GridCells.Adaptive(108.dp), Modifier.weight(1f).padding(top = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        items(photos, { it.name }) { file ->
-            Preview(
-                file, false, Modifier.aspectRatio(1f).clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest).clickable { open = file.name },
-                ContentScale.Crop,
-            )
-        }
-    }
-    val start = photos.indexOfFirst { it.name == open }
-    if (start < 0) return
-    Dialog({ open = "" }, DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = Color.Black, contentColor = Color.White) {
-            val scope = rememberCoroutineScope()
-            var playing by remember { mutableStateOf("") }
-            var address by remember { mutableStateOf("") }
-            var trouble by remember { mutableStateOf("") }
-            val pager = rememberPagerState(start) { photos.size }
-            Column(Modifier.fillMaxSize()) {
-                HorizontalPager(pager, Modifier.weight(1f), key = { photos[it].name }) { page ->
-                    val shown = photos[page]
-                    if (shown.kind == "video" && playing == shown.name && page == pager.currentPage && address.isNotEmpty()) {
-                        VideoPlayer(address, Modifier.fillMaxSize())
-                    } else Box(Modifier.fillMaxSize(), Alignment.Center) {
-                        Preview(shown, true, Modifier.fillMaxSize(), ContentScale.Fit)
-                        if (shown.kind == "video") Button({
-                            scope.launch {
-                                val (found, why) = Engine.play(shown.name)
-                                address = found; trouble = why; playing = shown.name
-                            }
-                        }) { Text("\u25B6  Play") }
-                    }
-                }
-                LaunchedEffect(pager.currentPage) { playing = ""; trouble = "" }
-                if (trouble.isNotEmpty()) Text(trouble, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                val file = photos.getOrNull(pager.currentPage) ?: return@Column
-                Text(
-                    "${pager.currentPage + 1} of ${photos.size}   ${file.name.substringAfterLast('/')}   ${sizeText(file.size)}",
-                    Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button({ act("get", arrayOf(file.name)) {} }) { Text(downloadText(state.downloads[file.name], "Download original")) }
-                    TextButton({ open = "" }) { Text("Close", color = Color.White) }
-                }
-            }
-        }
-    }
-}
-
-/** Plays while the video arrives. The address leads to our own engine on this phone. */
-@androidx.annotation.OptIn(UnstableApi::class)
-@Composable
-private fun VideoPlayer(address: String, modifier: Modifier) {
-    val context = LocalContext.current
-    var failed by remember(address) { mutableStateOf(false) }
-    val player = remember(address) {
-        // Patient: the link may need a minute to come back after a drop.
-        val source = DefaultHttpDataSource.Factory().setReadTimeoutMs(90_000)
-        ExoPlayer.Builder(context).setMediaSourceFactory(DefaultMediaSourceFactory(source))
-            .setAudioAttributes(AudioAttributes.DEFAULT, true).setHandleAudioBecomingNoisy(true).build().apply {
-                addListener(object : Player.Listener {
-                    override fun onPlayerError(error: PlaybackException) { failed = true }
-                })
-                setMediaItem(MediaItem.fromUri(address))
-                prepare()
-                playWhenReady = true
-            }
-    }
-    DisposableEffect(player) { onDispose { player.release() } }
-    LifecycleStartEffect(player) { onStopOrDispose { player.pause() } }
-    Box(modifier, Alignment.Center) {
-        AndroidView({ PlayerView(it).apply { this.player = player; keepScreenOn = true } }, Modifier.fillMaxSize())
-        if (failed) Text("This phone cannot play this video. You can still download it.", Modifier.background(Color.Black).padding(24.dp))
     }
 }

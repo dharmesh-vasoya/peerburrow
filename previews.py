@@ -77,9 +77,10 @@ def make_preview(file, big):
         return b""
 
 
-def read_preview(data, box, crop=False):
+def read_preview(data, box, crop=False, zoom=1, middle=(0.5, 0.5)):
     """What came from the peer, as PPM for the window, or None. It must be a
-    JPEG of a size we would have made ourselves."""
+    JPEG of a size we would have made ourselves. zoom: how much larger than the
+    box, showing the part around middle (0 to 1, across and down)."""
     tools = pillow()
     if not tools:
         return None
@@ -91,6 +92,13 @@ def read_preview(data, box, crop=False):
         image = image.convert("RGB")
         if crop:
             image = ImageOps.fit(image, box)
+        elif zoom > 1:
+            scale = min(1, box[0] / image.width, box[1] / image.height) * zoom
+            part = [min(side, room / scale) for side, room in zip(image.size, box)]
+            left, top = (min(max(0, at * side - seen / 2), side - seen)
+                         for at, side, seen in zip(middle, image.size, part))
+            image = image.resize([max(1, round(seen * scale)) for seen in part],
+                                 box=(left, top, left + part[0], top + part[1]))
         else:
             image.thumbnail(box)
         return b"P6 %d %d 255\n" % image.size + image.tobytes()

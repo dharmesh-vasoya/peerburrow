@@ -15,6 +15,7 @@ between Android, Windows and Linux, through UDP hole punching. No account, no cl
 
 <p align="center">
 <img src="docs/desktop.png" height="380" alt="PeerBurrow on Windows showing shared photos in the Media tab">
+<img src="docs/phone-gallery.png" height="380" alt="PeerBurrow on Android: the photos of a paired computer as a gallery, by date">
 <img src="docs/phone-player.png" height="380" alt="PeerBurrow on Android streaming a video from a paired computer">
 </p>
 
@@ -25,7 +26,7 @@ Your files go straight from one device to the other and are never stored in betw
 ## What you can do with it
 
 - **Share a folder** between phone and PC, read only, with downloads that continue after an interruption
-- **See photos and videos** of the other device as a gallery, and **stream videos** without downloading them first
+- **Browse photos and videos** of the other device like the gallery on a phone, and **stream videos** without downloading them first
 - **Chat** between the two devices
 - **Open a web server** of the other device, such as `localhost:8080`, in your own browser, without port forwarding
 - **Connect again with one press**, and wake the app on a device where nobody is there, with a password you set
@@ -62,6 +63,8 @@ open it and allow the installation from your browser.
 On Debian, Ubuntu and Kali, install the parts with
 `sudo apt install python3-tk python3-cryptography python3-pil libsecret-tools` and start `python3 app.py`.
 
+To play videos inside the window, also install [VLC](https://www.videolan.org/vlc/) (`sudo apt install vlc`). Without it they open in the browser.
+
 `python punch.py NAME` is the same without a window. The Android app is built in `android/` with `gradlew :app:assembleRelease`.
 
 ## Pair two devices
@@ -89,8 +92,19 @@ The apps do this by themselves.
 
 ## Photos and videos
 
-If the shared folder has photos or videos, the other app shows them in the tab "Media", as a grid of small previews. It opens
-by itself when at least half of the files are photos or videos. Click one to see it large, and download the original if you want it.
+If the shared folder has photos or videos, the other app shows them in the tab "Media" like the gallery of a phone:
+newest first, under their dates. It opens by itself when at least half of the files are photos or videos.
+
+| | Phone | Window |
+|---|---|---|
+| Only photos, only videos, or one folder as an album | the buttons on top | the list on top |
+| Larger or smaller pictures; the smallest are grouped by month | pinch | + and −, or Ctrl and the mouse wheel |
+| Next photo | swipe, or tap the strip below | arrow keys |
+| Look closer | pinch or double tap | mouse wheel or double click, then drag |
+| Only the photo | tap it | F11 |
+| Back | pull it down | Esc |
+
+"Download original" fetches the file itself. The dates are those of the files, which can differ from the day a photo was taken.
 
 - The sharing device makes the previews. Details inside a photo, such as the place, do not go along (they do when the original is downloaded).
 - Previews are kept only in memory, and only what is on the screen is fetched.
@@ -98,8 +112,9 @@ by itself when at least half of the files are photos or videos. Click one to see
   videos have no preview when the computer shares them; Android makes them for those too.
 - Both devices need version 1.2 or newer.
 
-Videos play while they arrive, and you can jump to any place. The phone plays them in the tab "Media"; the window opens them in the
-browser of the computer, which plays MP4 and WebM but not every other kind (then download it). Both devices need version 1.3.
+Videos play while they arrive, and you can jump to any place. The phone and the window play them in the tab "Media". The window
+uses VLC for that, which plays nearly every kind; space pauses, the arrows jump 10 seconds, F11 fills the screen. "Play in browser" works without VLC,
+but only for MP4, WebM and what else the browser knows. Both devices need version 1.3 or newer.
 
 ## Connecting again, and remote wake (apps only)
 
@@ -162,6 +177,7 @@ Tests: `python -m unittest -v`
 | A picture made to do harm | Previews are made anew by the sharing side; the other side takes only a JPEG of at most 1600 x 1600 and 3 MB |
 | Another program or web page wants the video | The player's address works only on the same device, carries a random key, and ends with the connection |
 | Peer sends something else as a video | The browser gets it as a video only, never as a page |
+| Peer sends a playlist named as a video, to make VLC open other addresses | VLC gets only the bytes of that one file, never an address, and reads them only as the kind its name says |
 | Peer asks for endless previews | Only listed photos, one at a time, 32 waiting at most |
 | Peer sends a file named `../../x` | Unsafe names are refused; nothing is overwritten |
 
@@ -173,6 +189,8 @@ Tests: `python -m unittest -v`
 - A program running as you, or a person at your unlocked device, can use a saved wake password as you can.
 - Anyone who can read `~/.udp-punch/identity.key` can pretend to be that device, and can read its MQTT notes, also old
   recorded ones. These hold addresses, not files or messages. From them they could also try to guess a weak wake password.
+- Videos are decoded by VLC, the browser or Android. A fault in those could be used by a harmful video from a paired device, so keep them
+  up to date. VLC has no sandbox; for a video you do not trust, "Play in browser" is the safer way.
 - If both routers are "symmetric" (much mobile data and some office networks), a direct link is not possible without a relay server.
 - IPv4 only.
 - It is a young project and has had no outside security review.
