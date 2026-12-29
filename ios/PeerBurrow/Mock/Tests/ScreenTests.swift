@@ -260,7 +260,7 @@ final class ScreenTests: XCTestCase {
         sleep(1)
         XCTAssertGreaterThan(first.frame.width, wide * 1.3)
         shot("51 two columns")
-        for _ in 0..<4 { app.buttons["IMG_4204.jpg"].pinch(withScale: 0.4, velocity: -2) }
+        for _ in 0..<4 { app.buttons["IMG_4209.jpg"].pinch(withScale: 0.4, velocity: -2) }
         sleep(1)
         let month = DateFormatter()
         month.locale = Locale(identifier: "en_GB")
@@ -357,6 +357,13 @@ final class ScreenTests: XCTestCase {
         app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         sleep(1)
         shot("72 player controls")
+        // Moving the time must not turn the page.
+        let bar = { (x: Double) in self.app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.933)) }
+        bar(0.7).press(forDuration: 0.1, thenDragTo: bar(0.25))
+        sleep(1)
+        XCTAssert(place.label.contains("sunset.mp4"))
+        XCTAssertFalse(app.buttons["Download original"].exists)
+        shot("72b time moved")
         app.swipeLeft()
         XCTAssert(app.buttons["Download original"].waitForExistence(timeout: 5))
         app.buttons["Show old-camera.avi"].tap()
@@ -371,18 +378,19 @@ final class ScreenTests: XCTestCase {
         shot("74 problem with a video")
     }
 
+    /// The workflow turns the simulator dark for this one.
     func testDarkAndLarge() {
         app.launchArguments = ["-shared", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
         app.launch()
         XCTAssert(app.buttons["connect windows"].waitForExistence(timeout: 20))
-        XCUIDevice.shared.appearance = .dark
-        sleep(3)
         shot("80 home, dark and large text")
         app.buttons["connect windows"].tap()
         see("Connected, encrypted")
         app.tabBars.buttons["Files"].tap()
         sleep(1)
         shot("81 files, dark and large text")
-        XCUIDevice.shared.appearance = .light
+        app.tabBars.buttons["Chat"].tap()
+        sleep(1)
+        shot("82 chat, dark and large text")
     }
 }
