@@ -1,0 +1,45 @@
+# All screens with an invented device, without the engine. For looking and testing only.
+name: PeerBurrowMock
+options:
+  bundleIdPrefix: com.udppunch.mock
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    CODE_SIGNING_ALLOWED: "NO"
+targets:
+  PeerBurrowMock:
+    type: application
+    platform: iOS
+    sources:
+      - path: ../Shared
+      - path: ../UI
+      - path: .
+        includes: ["*.swift"]
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: PeerBurrow
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        # The player reads videos from 127.0.0.1.
+        NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
+  PeerBurrowMockTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests]
+    dependencies: [{ target: PeerBurrowMock }]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+schemes:
+  PeerBurrowMock:
+    build:
+      targets: { PeerBurrowMock: all, PeerBurrowMockTests: [test] }
+    test:
+      targets: [PeerBurrowMockTests]
