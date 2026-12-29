@@ -115,6 +115,12 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(playable.0)
         XCTAssertEqual(playable.1.seconds, 1, accuracy: 0.2)
 
+        // A short look at another app keeps the link.
+        await notify(UIApplication.didEnterBackgroundNotification)
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        await notify(UIApplication.willEnterForegroundNotification)
+        try await phase("connected")
+
         // iOS is about to stop the app: the other device hears of it at once.
         _ = try await Python.run("pause")
         try await phase("ended")
@@ -123,11 +129,23 @@ final class EngineTests: XCTestCase {
         _ = try await Python.run("resume")
         let paired = try await read("devices_json") as? [String]
         XCTAssertEqual(paired, ["other"])
+        // Without a link there is nothing to wait for: the helper servers are left at once, and used again later.
+        await notify(UIApplication.didEnterBackgroundNotification)
+        try await until("the pause") { try await self.paused() }
+        await notify(UIApplication.willEnterForegroundNotification)
+        try await until("going on") { try await !self.paused() }
         _ = try await bridge.call("forget", ["other"])
         _ = try await bridge.call("back_to_start", [])
     }
 
     // MARK: - Tools
+
+    @MainActor
+    private func notify(_ name: Notification.Name) { NotificationCenter.default.post(name: name, object: nil) }
+
+    private func paused() async throws -> Bool {
+        try await Python.run("is_paused", module: "engine_test") == Data("yes".utf8)
+    }
 
     private func json(_ text: String) throws -> Any {
         try JSONSerialization.jsonObject(with: Data(text.utf8), options: .fragmentsAllowed)

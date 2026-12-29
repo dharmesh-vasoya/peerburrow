@@ -189,3 +189,7 @@ def other_does(text):
 def other_preview(text):
     asked = json.loads(text)
     return other.preview(asked["name"], asked["big"])
+
+
+def is_paused(_):
+    return b"yes" if phone.session.closing else b"no"
