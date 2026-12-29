@@ -1,0 +1,5 @@
+# Made by get-parts.sh and XcodeGen.
+Parts/
+*.xcodeproj/
+PeerBurrow/Info.plist
+build/
