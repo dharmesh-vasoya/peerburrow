@@ -8,7 +8,7 @@ between Android, Windows and Linux, through UDP hole punching. No account, no cl
 <p align="center">
 <a href="https://github.com/dharmesh-vasoya/peerburrow/releases/latest/download/PeerBurrow.apk"><b>Android</b></a> &nbsp;|&nbsp;
 <a href="https://github.com/dharmesh-vasoya/peerburrow/releases/latest/download/PeerBurrow-Setup.exe"><b>Windows</b></a> &nbsp;|&nbsp;
-<a href="https://github.com/dharmesh-vasoya/peerburrow/releases/latest/download/peerburrow.deb"><b>Linux (deb)</b></a> &nbsp;|&nbsp;
+<a href="#install"><b>Linux (from the source)</b></a> &nbsp;|&nbsp;
 <a href="#how-it-works">How it works</a> &nbsp;|&nbsp;
 <a href="#install">Install</a> &nbsp;|&nbsp;
 <a href="#what-protects-the-link">Security</a> &nbsp;|&nbsp;
@@ -58,10 +58,6 @@ open it and allow the installation from your browser.
 **Windows 10 or 11 (64 bit):** download [PeerBurrow-Setup.exe](https://github.com/dharmesh-vasoya/peerburrow/releases/latest/download/PeerBurrow-Setup.exe) and open it. It installs
 for you alone and needs no administrator. It is not signed with a paid certificate, so Windows may say "Windows protected your PC":
 press "More info", then "Run anyway". Remove it like any other app; your keys in `.udp-punch` in your user folder stay.
-
-**Debian 13, Ubuntu 24.04, Kali or newer:** download [peerburrow.deb](https://github.com/dharmesh-vasoya/peerburrow/releases/latest/download/peerburrow.deb), then in the folder of the download:
-
-    sudo apt install ./peerburrow.deb
 
 **From the source**, on Windows or any Linux with [Python](https://www.python.org/downloads/) 3.11 or newer:
 
