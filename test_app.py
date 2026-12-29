@@ -9,6 +9,7 @@ import threading
 import tkinter as tk
 import unittest
 import urllib.request
+from unittest import mock
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -374,6 +375,72 @@ class AppTest(unittest.TestCase):
         self.app.sweeps = 19
         self.app.sweep()
         self.assertEqual(where, [threading.main_thread()])
+
+    def test_start_with_the_computer(self):
+        app = self.app
+
+        class Start:
+            on = False
+
+            def is_on(self):
+                return self.on
+
+            def set(self, on):
+                self.on = on
+        app.start = Start()
+        app.with_system.set(False)
+        app.start_box.invoke()
+        self.assertEqual((app.start.on, app.with_system.get()), (True, True))
+        app.start_box.invoke()
+        self.assertEqual((app.start.on, app.with_system.get()), (False, False))
+        app.root.iconify()
+        self.root.update()
+        app.come_forward()
+        self.until(lambda: app.root.state() == "normal")
+        self.shot("12-startup")
+
+    def test_the_cross_leaves_it_running(self):
+        app, said = self.app, []
+
+        class Tray:
+            place, wanted = True, []
+
+            def works(self):
+                return self.place
+
+            def tell(self, text):
+                said.append(text)
+
+            def wish(self):
+                return self.wanted.pop() if self.wanted else None
+
+        class Only:
+            again = False
+
+            def asked(self):
+                was, self.again = self.again, False
+                return was
+        app.tray, only = Tray(), Only()
+        app.serve(only)
+        app.leave()
+        self.until(lambda: app.root.state() == "withdrawn")
+        self.assertEqual(len(said), 1)
+        only.again = True                                       # started a second time
+        self.until(lambda: app.root.state() == "normal")
+        app.leave()
+        self.assertEqual((app.root.state(), len(said)), ("withdrawn", 1))  # told only once
+        app.tray.wanted.append("open")
+        self.until(lambda: app.root.state() == "normal")
+        app.tray.place = False                                  # a desktop without a place for icons
+        app.leave()
+        self.until(lambda: app.root.state() == "iconic")
+        app.come_forward()
+        self.until(lambda: app.root.state() == "normal")
+        ended = []
+        with mock.patch.object(app, "close", lambda: ended.append(True)):
+            app.tray.wanted.append("quit")
+            self.until(lambda: ended)
+        app.root.after_cancel(app.server)
 
     def test_dates_and_albums(self):
         now = datetime.datetime.now().replace(hour=12)

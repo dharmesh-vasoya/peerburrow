@@ -6,9 +6,11 @@
 between Android, Windows and Linux, through UDP hole punching. No account, no cloud, no server of your own.</b></p>
 
 <p align="center">
-<a href="https://github.com/dharmesh-vasoya/peerburrow/releases/latest/download/PeerBurrow.apk"><b>Download for Android (APK)</b></a> &nbsp;|&nbsp;
+<a href="https://github.com/dharmesh-vasoya/peerburrow/releases/latest/download/PeerBurrow.apk"><b>Android</b></a> &nbsp;|&nbsp;
+<a href="https://github.com/dharmesh-vasoya/peerburrow/releases/latest/download/PeerBurrow-Setup.exe"><b>Windows</b></a> &nbsp;|&nbsp;
+<a href="https://github.com/dharmesh-vasoya/peerburrow/releases/latest/download/peerburrow.deb"><b>Linux (deb)</b></a> &nbsp;|&nbsp;
 <a href="#how-it-works">How it works</a> &nbsp;|&nbsp;
-<a href="#install">Windows and Linux</a> &nbsp;|&nbsp;
+<a href="#install">Install</a> &nbsp;|&nbsp;
 <a href="#what-protects-the-link">Security</a> &nbsp;|&nbsp;
 <a href="#questions">Questions</a>
 </p>
@@ -53,19 +55,34 @@ What goes where:
 **Android 10 or newer:** download [PeerBurrow.apk](https://github.com/dharmesh-vasoya/peerburrow/releases/latest/download/PeerBurrow.apk),
 open it and allow the installation from your browser.
 
-**Windows and Linux**, with [Python](https://www.python.org/downloads/) 3.11 or newer:
+**Windows 10 or 11 (64 bit):** download [PeerBurrow-Setup.exe](https://github.com/dharmesh-vasoya/peerburrow/releases/latest/download/PeerBurrow-Setup.exe) and open it. It installs
+for you alone and needs no administrator. It is not signed with a paid certificate, so Windows may say "Windows protected your PC":
+press "More info", then "Run anyway". Remove it like any other app; your keys in `.udp-punch` in your user folder stay.
+
+**Debian 13, Ubuntu 24.04, Kali or newer:** download [peerburrow.deb](https://github.com/dharmesh-vasoya/peerburrow/releases/latest/download/peerburrow.deb), then in the folder of the download:
+
+    sudo apt install ./peerburrow.deb
+
+**From the source**, on Windows or any Linux with [Python](https://www.python.org/downloads/) 3.11 or newer:
 
     git clone https://github.com/dharmesh-vasoya/peerburrow.git
     cd peerburrow
     pip install -r requirements.txt
     python app.py
 
-On Debian, Ubuntu and Kali, install the parts with
-`sudo apt install python3-tk python3-cryptography python3-pil libsecret-tools` and start `python3 app.py`.
-
 To play videos inside the window, also install [VLC](https://www.videolan.org/vlc/) (`sudo apt install vlc`). Without it they open in the browser.
 
-`python punch.py NAME` is the same without a window. The Android app is built in `android/` with `gradlew :app:assembleRelease`.
+`python punch.py NAME` is the same without a window. The Android app is built in `android/` with `gradlew :app:assembleRelease`,
+the other downloads with `python pack/build.py windows` and `python pack/build.py linux`.
+
+### Running all the time
+
+- The cross of the window does not end PeerBurrow. It goes on as an icon near the clock, so your devices stay connected and can wake
+  it. Click the icon to open it. "Quit" in its menu or in the window ends it. On a Linux desktop without a place for such icons, the
+  cross makes the window small instead.
+- Tick "Start with Windows" ("Start when I log in" on Linux) at the bottom left, and it starts by itself without a window. Untick it
+  when you do not need that any more, and tick it again whenever you like. It is off until you choose it.
+- Starting it a second time opens the window that is already there.
 
 ## Pair two devices
 

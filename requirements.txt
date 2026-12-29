@@ -1,2 +1,3 @@
 cryptography>=42
 pillow>=10   # photo previews
+pystray>=0.19 # icon near the clock, for the window

@@ -16,6 +16,8 @@ from keys import KeyProblem, change_settings, load_settings
 from player import ENDED, ERROR, PAUSED, PLAYING, VLC, Player
 from previews import pillow, read_preview
 from session import LIVE, REST, Problem, Session
+from startup import FLAG, OnlyOne, system_start
+from tray import Tray
 from version import VERSION
 
 INK, SOFT, LINE, PAPER, SIDE = "#16232e", "#5d6d7a", "#d9e0e5", "#ffffff", "#f1f4f6"
@@ -41,8 +43,8 @@ def size_text(size):
 
 
 class App:
-    def __init__(self, root, session):
-        self.root, self.session = root, session
+    def __init__(self, root, session, tray=None):
+        self.root, self.session, self.tray, self.closing = root, session, tray, False
         self.page, self.drawn, self.version, self.log_seen = ("pair", ""), None, -1, None
         self.folder = tk.StringVar(root, load_settings(session.home).get("folder", ""))
         self.parts, self.gallery = {}, None
@@ -61,7 +63,7 @@ class App:
         root.rowconfigure(0, weight=1)
         self._sidebar()
         self._main()
-        root.protocol("WM_DELETE_WINDOW", self.close)
+        root.protocol("WM_DELETE_WINDOW", self.leave if tray else self.close)
         devices = session.devices()
         self.go("device", devices[0]) if devices else self.go("pair")
         self.sweeps = 0
@@ -75,6 +77,7 @@ class App:
         window may be waiting for that thread. So only the window clears away."""
         self.sweeps += 1
         gc.collect(1 if self.sweeps % 20 else 2)
+        self.with_system.set(self.start.is_on())  # Task Manager can change it too
         self.sweeper = self.root.after(3000, self.sweep)
 
     def px(self, size):
@@ -103,8 +106,11 @@ class App:
         style.configure("Picked.TButton", background=PALE, anchor="w", borderwidth=0, relief="flat", font=self.bold)
         style.configure("Side.TFrame", background=SIDE)
         style.configure("TEntry", padding=self.px(6), fieldbackground=PAPER)
-        style.configure("TCheckbutton", background=PAPER)
+        style.configure("TCheckbutton", background=PAPER, indicatorsize=self.px(14), indicatormargin=(0, 0, self.px(6), 0),
+                        indicatorforeground="white", upperbordercolor=SOFT, lowerbordercolor=SOFT)
         style.map("TCheckbutton", background=[("active", PAPER)], indicatorcolor=[("selected", ACCENT)])
+        style.configure("Side.TCheckbutton", background=SIDE, font=self.small, indicatorsize=self.px(13))
+        style.map("Side.TCheckbutton", background=[("active", SIDE)])
         style.configure("TCombobox", padding=self.px(5), arrowsize=self.px(14), background=PAPER)
         style.map("TCombobox", fieldbackground=[("readonly", PAPER)], foreground=[("readonly", INK)],
                   selectbackground=[("readonly", PAPER)], selectforeground=[("readonly", INK)])
@@ -138,12 +144,57 @@ class App:
         self.wake_button.pack(side="bottom", fill="x")
         self.web_button = ttk.Button(side, text="Our web servers", command=lambda: self.go("web"))
         self.web_button.pack(side="bottom", fill="x", pady=(self.px(6), 0), before=self.wake_button)
+        if self.tray:
+            self.quit_button = ttk.Button(side, text="Quit", command=self.close)
+            self.quit_button.pack(side="bottom", fill="x", pady=(self.px(6), 0), before=self.web_button)
+        self.start = system_start()
+        self.with_system = tk.BooleanVar(self.root, self.start.is_on())
+        self.start_box = ttk.Checkbutton(side, style="Side.TCheckbutton", variable=self.with_system,
+                                         text="Start with Windows" if sys.platform == "win32" else "Start when I log in",
+                                         command=self.start_with_system)
+        self.start_box.pack(side="bottom", anchor="w", pady=(0, self.px(6)))
         self.wake_line = tk.Label(side, font=self.small, bg=SIDE, fg=SOFT, justify="left",
                                   wraplength=self.px(190))
         self.wake_line.pack(side="bottom", anchor="w", pady=(0, self.px(6)))
         self.version_line = tk.Label(side, text=f"Version {VERSION}", font=self.small, bg=SIDE, fg=SOFT, justify="left",
                                      wraplength=self.px(190))
         self.version_line.pack(side="bottom", anchor="w", pady=(0, self.px(6)))
+
+    def start_with_system(self):
+        try:
+            self.start.set(self.with_system.get())
+        except OSError as error:
+            messagebox.showerror("PeerBurrow", f"This could not be changed ({error.strerror}).", parent=self.root)
+        self.with_system.set(self.start.is_on())
+
+    def leave(self):
+        """The cross of the window. The app goes on, so that devices stay connected
+        and can wake this computer. "Quit" ends it."""
+        if self.gallery and self.gallery.viewer:
+            self.gallery.viewer.close()
+        if not self.tray.works():
+            self.root.iconify()
+            return
+        self.root.withdraw()
+        if not load_settings(self.session.home).get("told_tray"):
+            with change_settings(self.session.home) as settings:
+                settings["told_tray"] = True
+            self.tray.tell("PeerBurrow is still running here. Click the icon to open it, or choose Quit in its menu.")
+
+    def serve(self, only):
+        """Looks for a second start and for clicks on the icon near the clock."""
+        wish = "open" if only.asked() else self.tray.wish()
+        if wish:
+            self.come_forward()
+        if wish == "quit":
+            self.close()
+        if not self.closing:
+            self.server = self.root.after(200, lambda: self.serve(only))
+
+    def come_forward(self):
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
 
     def _main(self):
         main = ttk.Frame(self.root, padding=(self.px(24), self.px(18)))
@@ -631,10 +682,14 @@ class App:
             talk.see("end")
 
     def close(self):
+        if self.closing:
+            return
         wake = self.session.wake_settings()
         if wake["password_set"] and wake["devices"] and not messagebox.askyesno(
-                "Close", "While the app is closed, no device can wake this computer. Close it?", parent=self.root):
+                "Quit", "While PeerBurrow is not running, no device can wake this computer. Quit it?",
+                parent=self.root) or self.closing:
             return
+        self.closing = True
         self.root.after_cancel(self.timer)
         self.root.after_cancel(self.sweeper)
         if self.gallery and self.gallery.viewer:
@@ -1130,7 +1185,13 @@ def main():
     parser.add_argument("--version", action="version", version=VERSION)
     parser.add_argument("--home", type=pathlib.Path, default=pathlib.Path.home() / ".udp-punch",
                         help="folder of the keys")
+    parser.add_argument(FLAG, action="store_true", help="begin without a window, as an icon near the clock")
     args = parser.parse_args()
+    only = OnlyOne(args.home)
+    if not only.first:
+        if not args.startup:
+            only.ask()
+        return
     if sys.platform == "win32":
         import ctypes
         ctypes.windll.shcore.SetProcessDpiAwareness(1)  # sharp text on large screens
@@ -1141,8 +1202,14 @@ def main():
         root.withdraw()
         messagebox.showerror("PeerBurrow", str(problem))
         sys.exit(1)
-    App(root, session)
+    tray = Tray(pathlib.Path(__file__).with_name("icon.png"))
+    app = App(root, session, tray)
+    if args.startup:
+        root.withdraw() if tray.works() else root.iconify()
+    app.serve(only)
     root.mainloop()
+    tray.close()
+    only.close()
 
 
 if __name__ == "__main__":

@@ -7,3 +7,5 @@ settings.json
 received-from-*/
 .unfinished-*
 android/.kotlin/
+/build/
+/dist/
