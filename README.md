@@ -32,6 +32,17 @@ off, even by closing the program, continues where it stopped after the next conn
 In `punch.py`, `/code CODE` takes a newer code of the other device if its address changed or it was restarted.
 The apps do this by themselves.
 
+## Photos
+
+If the shared folder has photos or videos, the other app shows them in the tab "Photos", as a grid of small previews. It opens
+by itself when at least half of the files are photos or videos. Click one to see it large, and download the original if you want it.
+
+- The sharing device makes the previews. Details inside a photo, such as the place, do not go along (they do when the original is downloaded).
+- Previews are kept only in memory, and only what is on the screen is fetched.
+- On Windows and Linux this needs Pillow (`pip install pillow`, `sudo apt install python3-pil`). There HEIC photos and
+  videos have no preview when the computer shares them; Android makes them for those too.
+- Both devices need version 1.2 or newer.
+
 ## Connecting again, and remote wake (apps only)
 
 Paired devices need no codes any more. Press Connect on both. They find each other through three free public MQTT
@@ -42,7 +53,7 @@ Remote wake connects to a device while nobody is there. It is off until its owne
 1. sets a wake password (and the folder to share then), and
 2. allows the other device, one by one.
 
-The caller types that password with Connect. Five wrong passwords from a device block it for 15 minutes. The app has to be
+The caller presses Connect, then "Wake it", and types that password. Five wrong passwords from a device block it for 15 minutes. The app has to be
 running on the sleeping device; it cannot switch on a computer that is off. Clocks may differ by up to 5 minutes.
 
 ## Web servers over the link (apps only)
@@ -81,6 +92,8 @@ Tests: `python -m unittest -v`
 | Peer tries other ports or computers through us | It can name only a port we offered to it; we connect only to our own computer; everything else is refused and logged |
 | Others on the visitor's network use the tunnel | It listens on 127.0.0.1 only |
 | Peer floods the tunnel | At most 64 connections, with a limit on what each keeps in memory |
+| A picture made to do harm | Previews are made anew by the sharing side; the other side takes only a JPEG of at most 1600 x 1600 and 3 MB |
+| Peer asks for endless previews | Only listed photos, one at a time, 32 waiting at most |
 | Peer sends a file named `../../x` | Unsafe names are refused; nothing is overwritten |
 
 ## What it does not do

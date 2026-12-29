@@ -20,7 +20,7 @@ STUN_SERVERS = [("stun.cloudflare.com", 3478), ("stun.l.google.com", 19302)]
 STUN_COOKIE = 0x2112A442
 
 PUNCH, HELLO, REPLY, DATA = b"\x50", b"\x51", b"\x52", b"\x53"
-ALIVE, TEXT, ACK, BYE, PROBE = 0, 1, 2, 3, 4  # 5 to 9: files.py, 10 to 15: streams.py
+ALIVE, TEXT, ACK, BYE, PROBE = 0, 1, 2, 3, 4  # 5 to 9: files.py, 10 to 15: streams.py, 16 to 18: previews.py
 
 MAX_TEXT = 1000          # bytes, fits in one packet everywhere
 RETRY = 0.4              # seconds between punches and resends

@@ -2,6 +2,8 @@ package com.udppunch.app
 
 import android.app.Application
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
@@ -17,7 +19,7 @@ import org.json.JSONObject
 
 data class Entry(val time: String, val text: String)
 data class Message(val mine: Boolean, val text: String, val time: String)
-data class RemoteFile(val name: String, val size: Long)
+data class RemoteFile(val name: String, val size: Long, val kind: String)
 data class Download(val status: String, val percent: Int, val note: String)
 data class Offer(val port: Int, val name: String, val url: String)
 data class Wake(val passwordSet: Boolean, val folder: String, val devices: List<String>)
@@ -32,6 +34,7 @@ data class State(
     val safety: String = "",
     val peer: String = "",
     val symmetric: Boolean = false,
+    val wakeSent: Boolean = false,
     val messages: List<Message> = emptyList(),
     val downloads: Map<String, Download> = emptyMap(),
     val log: List<Entry> = emptyList(),
@@ -82,6 +85,25 @@ object Engine {
         problem
     }
 
+    /** Waits for a small picture of a file of the other device. Null if there is none. */
+    suspend fun preview(name: String, big: Boolean): Bitmap? = withContext(Dispatchers.IO) {
+        while (true) {
+            val data = phone.callAttr("preview", name, big)?.toJava(ByteArray::class.java)
+            if (data != null) return@withContext decode(data)
+            delay(150) // asking again also says that it is still on the screen
+        }
+        @Suppress("UNREACHABLE_CODE") null
+    }
+
+    /** Only a JPEG of a size that we would have made ourselves. */
+    private fun decode(data: ByteArray): Bitmap? {
+        if (data.isEmpty()) return null
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(data, 0, data.size, options)
+        if (options.outMimeType != "image/jpeg" || options.outWidth !in 1..1600 || options.outHeight !in 1..1600) return null
+        return BitmapFactory.decodeByteArray(data, 0, data.size)
+    }
+
     private fun read(name: String) = phone.callAttr("read", name).toString()
 
     @Synchronized
@@ -93,14 +115,14 @@ object Engine {
         val files = when {
             !live -> emptyList()
             now == version -> state.value.files
-            else -> JSONArray(read("remote_files_json")).objects().map { RemoteFile(it.getString("name"), it.getLong("size")) }
+            else -> JSONArray(read("remote_files_json")).objects().map { RemoteFile(it.getString("name"), it.getLong("size"), it.getString("kind")) }
         }
         version = if (live) now else -1
         state.value = State(
             phase = json.getString("phase"), reason = json.getString("reason"), device = json.getString("device"),
             folder = json.getString("folder"), sharedCount = json.getInt("shared_count"),
             code = json.getString("code"), safety = json.getString("safety"), peer = json.getString("peer"),
-            symmetric = json.getBoolean("symmetric"),
+            symmetric = json.getBoolean("symmetric"), wakeSent = json.getBoolean("wake_sent"),
             messages = json.getJSONArray("messages").objects()
                 .map { Message(it.getBoolean("mine"), it.getString("text"), it.getString("time")) },
             downloads = json.getJSONArray("downloads").objects().associate {

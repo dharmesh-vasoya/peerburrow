@@ -3,6 +3,7 @@
 A screen calls the methods here and draws what state() returns. No screen code
 here, and nothing about keys leaves this file except the safety number.
 """
+import collections
 import hmac
 import ipaddress
 import json
@@ -12,10 +13,11 @@ import socket
 import threading
 import time
 
-from files import RECEIVED, Files, TransferError, clean, why_not_share
+from files import RECEIVED, Files, Interrupted, NoAnswer, TransferError, clean, why_not_share
 from keys import NAME, load_identity, load_peers, load_settings, save_peers, save_settings
 from link import STUN_SERVERS, Link, local_addresses, main_address, resolve
 from meet import BROKERS, MIN_PASSWORD, Meet, password_key, wake_proof
+from previews import NoPreview, Previews, Stale, media_kind
 from streams import MAX_OFFERS, Streams
 from secure import Rejected, read_code, safety_number
 
@@ -26,6 +28,7 @@ LIVE = ("connected", "reconnecting")
 REST = ("idle", "ended")
 CALL_FOR = 60        # seconds we call a paired device before giving up
 CALL_EVERY = 3
+PREVIEW_MEMORY = 64 * 2 ** 20
 WRONG_LIMIT = 5      # wrong wake passwords from one device...
 WRONG_PAUSE = 900    # ...in this many seconds, then it is ignored that long
 
@@ -59,6 +62,9 @@ class Session:
         self.peer, self.symmetric, self.new_code = "", False, False
         self.messages, self.downloads, self.remote = [], {}, []
         self.remote_version, self.shared_count, self.notice = 0, 0, ""
+        self._remote_by_name = {}
+        self.previews, self.preview_bytes = collections.OrderedDict(), 0  # (file, big) -> JPEG or b""
+        self._wanted, self._want, self.previews_work = {}, threading.Event(), True
         self._pending = None
         self.offers, self.opened = {}, {}  # web servers of the peer: port -> name, port -> address
         self.paired, self.woken, self._wake_key, self._offer = False, False, None, None
@@ -76,6 +82,7 @@ class Session:
                 "downloads": [{"name": name, **what} for name, what in self.downloads.items()],
                 "offers": [{"port": port, "name": name, "url": self.opened.get(port, "")}
                            for port, name in sorted(self.offers.items())],
+                "previews_work": self.previews_work, "wake_sent": self._wake_key is not None,
                 "remote_version": self.remote_version, "log": list(self.log),
             }
 
@@ -84,7 +91,7 @@ class Session:
 
     def remote_files(self):
         with self.lock:
-            return [{"name": name, "size": size} for name, size, _ in self.remote]
+            return [{"name": name, "size": size, "kind": media_kind(name)} for name, size, _ in self.remote]
 
     def remote_files_json(self):
         return json.dumps(self.remote_files())
@@ -333,6 +340,7 @@ class Session:
             link = Link(sock, self.identity, resolve(self.stun), self.find_lan() if lan else [], on_event,
                         files, main_address if lan else lambda: [])
             Streams(link, on_event)
+            Previews(files)
             code, addresses = link.gather()
         except OSError as error:
             on_event("closed", f"the network does not work ({error.strerror})")
@@ -349,6 +357,7 @@ class Session:
                     self._note("This network gives every connection a new port. "
                                "A direct link over the internet may fail.")
                 threading.Thread(target=self._work, args=(run, link, files, self.jobs), daemon=True).start()
+                threading.Thread(target=self._look, args=(run, link, files), daemon=True).start()
                 ready = True
             else:
                 ready = False
@@ -455,8 +464,43 @@ class Session:
             self.messages.append({"mine": True, "text": text, "time": time.strftime("%H:%M")})
             del self.messages[:-500]
 
+    def wake_now(self, password):
+        """While calling: nobody is there, so wake the device with its password."""
+        with self.lock:
+            device, calling = self.device, self.phase == "calling"
+            if not calling:
+                raise Problem("Press Connect first.")
+            if self._wake_key:  # the other side counts one try for each call
+                raise Problem("Already tried. To use another password, disconnect and connect again.")
+        if not password:
+            raise Problem("Type the wake password that was set on the other device.")
+        key = password_key(password, bytes.fromhex(load_peers(self.home)[device]))
+        with self.lock:
+            self._wake_key = key
+        self._note(f"Waking {device}")
+
+    def preview(self, name, big=False):
+        """A JPEG to show for a file of the peer: None while it is on its way,
+        empty if there is none. Ask again as long as it is on the screen;
+        what nobody asks for any more is not fetched."""
+        with self.lock:
+            file = self._remote_by_name.get(name)
+            if self.phase not in LIVE or not file or not self.previews_work:
+                return b""
+            key = file, bool(big)
+            if key in self.previews:
+                self.previews.move_to_end(key)
+                return self.previews[key]
+            self._wanted[key] = time.monotonic()
+        self._want.set()
+        return None
+
     def refresh(self):
         """Asks for the other side's list of files."""
+        with self.lock:
+            self.previews_work = True
+            for key in [key for key, data in self.previews.items() if not data]:
+                del self.previews[key]
         self._job("list")
 
     def get(self, name):
@@ -527,6 +571,7 @@ class Session:
                     listed = files.list()[1]
                     with self.lock:
                         self.remote, self.remote_version = listed, self.remote_version + 1
+                        self._remote_by_name = {file[0]: file for file in listed}
                 elif job == "get":
                     files.get(*what)
                 elif job == "resume":
@@ -553,6 +598,52 @@ class Session:
                             what.update(status="failed", note=problem)
             if problem:
                 self._note(self.notice)
+
+    def _look(self, run, link, files):
+        """Fetches previews, only what is on the screen now, a large one first."""
+        number, places = None, {}
+        while run == self.run and link.state != "closed":
+            now = time.monotonic()
+            with self.lock:
+                self._wanted = {key: when for key, when in self._wanted.items() if now - when < 1.5}
+                key = next((key for key in self._wanted if key[1]), next(iter(self._wanted), None))
+                if not key:
+                    self._want.clear()
+            if not key:
+                self._want.wait(1)
+                continue
+            current, listed = files.current
+            if current != number:
+                number, places = current, {file: i for i, file in enumerate(listed)}
+            data = b""
+            try:
+                if key[0] in places:
+                    data = files.previews.fetch(number, places[key[0]], key[1])
+            except Stale:
+                time.sleep(0.3)  # a new list is on its way
+                continue
+            except NoAnswer:
+                with self.lock:
+                    if run == self.run:
+                        self.previews_work = False
+                self._note(f"No previews: the app on {self.device} is too old or busy. Refresh tries again.")
+                continue
+            except NoPreview:
+                pass
+            except Interrupted:
+                time.sleep(0.3)
+                continue
+            except TransferError:  # reconnecting
+                time.sleep(0.5)
+                continue
+            with self.lock:
+                if run != self.run:
+                    return
+                self._wanted.pop(key, None)
+                self.previews[key] = data
+                self.preview_bytes += len(data)
+                while self.preview_bytes > PREVIEW_MEMORY:
+                    self.preview_bytes -= len(self.previews.popitem(last=False)[1])
 
     def _event(self, kind, value):
         """From the link's thread or a download."""

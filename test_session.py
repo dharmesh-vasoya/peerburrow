@@ -48,7 +48,7 @@ class SessionTest(unittest.TestCase):
         one.confirm(True)
         two.confirm(True)
         self.phase("connected")
-        self.assertTrue(until(lambda: one.remote_files() == [{"name": "two.txt", "size": 3}]))
+        self.assertTrue(until(lambda: one.remote_files() == [{"name": "two.txt", "size": 3, "kind": ""}]))
         self.assertTrue(until(lambda: one.shared_count == 1))
         one.say(" hello ")
         self.assertTrue(until(lambda: [m["text"] for m in two.messages] == ["hello"]))

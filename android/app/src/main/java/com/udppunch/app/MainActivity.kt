@@ -16,13 +16,19 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,7 +40,11 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
@@ -43,6 +53,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 
@@ -67,6 +79,15 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(if (isSystemInDarkTheme()) Dark else Light) { Surface(Modifier.fillMaxSize()) { Punch() } }
         }
     }
+}
+
+private fun downloadText(download: Download?, none: String) = when (download?.status) {
+    "running" -> "${download.percent}%"
+    "waiting" -> "Waiting"
+    "saved" -> "Saved"
+    "paused" -> "Paused"
+    "failed" -> "Not saved"
+    else -> none
 }
 
 private fun sizeText(size: Long): String {
@@ -130,11 +151,11 @@ fun Punch() {
                 state.live -> Live(state, act)
                 state.phase == "code" -> Code(state, act)
                 state.phase == "confirm" -> Confirm(state, act)
-                state.phase == "starting" || !state.resting -> Busy(state)
+                state.phase == "starting" || !state.resting -> Busy(state, act)
                 page == "pair" -> Pair(folder, folderCard) { name -> notify(); act("begin", arrayOf(name, folder)) { page = "home" } }
                 page == "wake" -> WakePage(state, folder, folderCard, act) { notify() }
-                else -> Home(state, folderCard, act, { page = it; problem = "" }) { name, password ->
-                    notify(); act("connect", arrayOf(name, folder, password)) {}
+                else -> Home(state, folderCard, act, { page = it; problem = "" }) { name ->
+                    notify(); act("connect", arrayOf(name, folder)) {}
                 }
             }
         }
@@ -198,9 +219,8 @@ private fun FolderCard(folder: String, choose: () -> Unit, clear: () -> Unit) = 
 @Composable
 private fun Home(
     state: State, folderCard: @Composable () -> Unit, act: (String, Array<Any>, () -> Unit) -> Unit,
-    go: (String) -> Unit, connect: (String, String) -> Unit,
+    go: (String) -> Unit, connect: (String) -> Unit,
 ) {
-    var asking by rememberSaveable { mutableStateOf("") }
     var managing by rememberSaveable { mutableStateOf("") }
     Column(Modifier.verticalScroll(rememberScrollState())) {
         if (state.reason.isNotEmpty()) {
@@ -220,7 +240,7 @@ private fun Home(
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Button({ asking = name }) { Text("Connect") }
+                    Button({ connect(name) }) { Text("Connect") }
                 }
             }
             OutlinedButton({ go("pair") }, Modifier.padding(top = 12.dp)) { Text("Pair a new device") }
@@ -235,20 +255,6 @@ private fun Home(
             OutlinedButton({ go("wake") }, Modifier.padding(top = 8.dp)) { Text("Set up") }
         }
         Panel { Title("Activity"); state.log.takeLast(40).reversed().forEach { LogLine(it) } }
-    }
-    if (asking.isNotEmpty()) {
-        var password by remember { mutableStateOf("") }
-        AlertDialog(
-            { asking = "" }, title = { Text("Connect to $asking") },
-            text = {
-                Column {
-                    Text("Press Connect on $asking too. If nobody is there, type the wake password that was set on it.")
-                    Secret(password, "Wake password, optional") { password = it }
-                }
-            },
-            confirmButton = { Button({ connect(asking, password); asking = "" }) { Text("Connect") } },
-            dismissButton = { TextButton({ asking = "" }) { Text("Cancel") } },
-        )
     }
     if (managing.isNotEmpty()) {
         AlertDialog(
@@ -339,7 +345,7 @@ private fun WakePage(
 }
 
 @Composable
-private fun Busy(state: State) = Panel {
+private fun Busy(state: State, act: (String, Array<Any>, () -> Unit) -> Unit) = Panel {
     Title(
         when (state.phase) {
             "calling" -> "Calling ${state.device}"
@@ -347,9 +353,33 @@ private fun Busy(state: State) = Panel {
             "starting" -> "Starting"
             else -> "Looking up our address"
         },
-        if (state.phase == "calling") "Press Connect there too. If you typed its wake password, just wait." else "",
+        when {
+            state.phase != "calling" -> ""
+            state.wakeSent -> "Waking it. If nothing happens, the password may be wrong or remote wake is off there."
+            else -> "Press Connect there too. No code is needed."
+        },
     )
-    LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 16.dp))
+    LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 16.dp))
+    if (state.phase == "calling" && !state.wakeSent) {
+        var asking by rememberSaveable { mutableStateOf(false) }
+        OutlinedButton({ asking = true }) { Text("Nobody there? Wake it") }
+        if (asking) {
+            var password by remember { mutableStateOf("") }
+            AlertDialog(
+                { asking = false }, title = { Text("Wake ${state.device}") },
+                text = {
+                    Column {
+                        Text("Type the wake password that was set on ${state.device}.")
+                        Secret(password, "Wake password") { password = it }
+                    }
+                },
+                confirmButton = {
+                    Button({ act("wake_now", arrayOf(password)) {}; asking = false }, enabled = password.isNotEmpty()) { Text("Wake it") }
+                },
+                dismissButton = { TextButton({ asking = false }) { Text("Cancel") } },
+            )
+        }
+    }
     state.log.takeLast(8).reversed().forEach { LogLine(it) }
 }
 
@@ -398,17 +428,22 @@ private fun Confirm(state: State, act: (String, Array<Any>, () -> Unit) -> Unit)
 
 @Composable
 private fun ColumnScope.Live(state: State, act: (String, Array<Any>, () -> Unit) -> Unit) {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val photos = remember(state.files) { state.files.filter { it.kind.isNotEmpty() } }
+    val tabs = if (photos.isEmpty()) listOf("Files", "Chat", "Web", "Log") else listOf("Photos", "Files", "Chat", "Web", "Log")
+    var picked by rememberSaveable { mutableStateOf("") }
+    // Until somebody picks a tab: a folder that is mostly photos opens as a gallery.
+    val tab = if (picked in tabs) picked else if (photos.isNotEmpty() && 2 * photos.size >= state.files.size) "Photos" else "Files"
     val context = LocalContext.current
     Text(
         "Path: ${state.peer}\n" + if (state.folder.isEmpty()) "We share nothing" else "Shared by us, read only: ${state.folder} (${state.sharedCount} files)",
         Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    TabRow(tab, containerColor = Color.Transparent) {
-        listOf("Files", "Chat", "Web", "Activity").forEachIndexed { i, text -> Tab(tab == i, { tab = i }, text = { Text(text) }) }
+    TabRow(tabs.indexOf(tab), containerColor = Color.Transparent) {
+        for (name in tabs) Tab(tab == name, { picked = name }, text = { Text(name, maxLines = 1, softWrap = false) })
     }
     when (tab) {
-        0 -> {
+        "Photos" -> Gallery(photos, state, act)
+        "Files" -> {
             LazyColumn(Modifier.weight(1f)) {
                 if (state.files.isEmpty()) item { Text("No files here.", Modifier.padding(16.dp)) }
                 items(state.files) { file ->
@@ -423,14 +458,7 @@ private fun ColumnScope.Live(state: State, act: (String, Array<Any>, () -> Unit)
                             Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Text(
-                            when (download?.status) {
-                                "running" -> "${download.percent}%"
-                                "waiting" -> "Waiting"
-                                "saved" -> "Saved"
-                                "paused" -> "Paused"
-                                "failed" -> "Not saved"
-                                else -> "Download"
-                            },
+                            downloadText(download, "Download"),
                             Modifier.padding(start = 12.dp), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium,
                         )
                     }
@@ -442,7 +470,7 @@ private fun ColumnScope.Live(state: State, act: (String, Array<Any>, () -> Unit)
                 OutlinedButton({ act("refresh", emptyArray()) {} }) { Text("Refresh") }
             }
         }
-        1 -> {
+        "Chat" -> {
             val list = rememberLazyListState()
             LaunchedEffect(state.messages.size) { if (state.messages.isNotEmpty()) list.animateScrollToItem(state.messages.size - 1) }
             LazyColumn(Modifier.weight(1f).padding(top = 8.dp), list) {
@@ -466,7 +494,7 @@ private fun ColumnScope.Live(state: State, act: (String, Array<Any>, () -> Unit)
                 Button({ act("say", arrayOf(text)) { text = "" } }, Modifier.padding(start = 8.dp), enabled = text.isNotBlank()) { Text("Send") }
             }
         }
-        2 -> LazyColumn(Modifier.weight(1f).padding(top = 12.dp)) {
+        "Web" -> LazyColumn(Modifier.weight(1f).padding(top = 12.dp)) {
             if (state.offers.isEmpty()) item {
                 Text("No web servers. ${state.device} has to add one and allow this phone.", Modifier.padding(16.dp))
             }
@@ -494,5 +522,67 @@ private fun ColumnScope.Live(state: State, act: (String, Array<Any>, () -> Unit)
             }
         }
         else -> LazyColumn(Modifier.weight(1f)) { items(state.log.reversed()) { LogLine(it) } }
+    }
+}
+
+/** A picture of the other device's file, or its name while there is none. */
+@Composable
+private fun Preview(file: RemoteFile, big: Boolean, modifier: Modifier, scale: ContentScale) {
+    var picture by remember(file, big) { mutableStateOf<ImageBitmap?>(null) }
+    var none by remember(file, big) { mutableStateOf(false) }
+    LaunchedEffect(file, big) {
+        picture = Engine.preview(file.name, big)?.asImageBitmap()
+        none = picture == null
+    }
+    Box(modifier, Alignment.Center) {
+        val ready = picture
+        if (ready != null) Image(ready, file.name, Modifier.fillMaxSize(), contentScale = scale)
+        else if (none) Text(
+            if (big) "No preview. You can still download the file." else file.name.substringAfterLast('/'),
+            Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis,
+        ) else if (big) CircularProgressIndicator()
+        if (file.kind == "video") Text(
+            "\u25B6 Video", Modifier.align(Alignment.BottomStart).padding(6.dp)
+                .background(Color(0x99000000), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+            color = Color.White, style = MaterialTheme.typography.labelSmall,
+        )
+    }
+}
+
+@Composable
+private fun ColumnScope.Gallery(photos: List<RemoteFile>, state: State, act: (String, Array<Any>, () -> Unit) -> Unit) {
+    var open by rememberSaveable { mutableStateOf("") }
+    LazyVerticalGrid(
+        GridCells.Adaptive(108.dp), Modifier.weight(1f).padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        items(photos, { it.name }) { file ->
+            Preview(
+                file, false, Modifier.aspectRatio(1f).clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest).clickable { open = file.name },
+                ContentScale.Crop,
+            )
+        }
+    }
+    val start = photos.indexOfFirst { it.name == open }
+    if (start < 0) return
+    Dialog({ open = "" }, DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = Color.Black, contentColor = Color.White) {
+            val pager = rememberPagerState(start) { photos.size }
+            Column(Modifier.fillMaxSize()) {
+                HorizontalPager(pager, Modifier.weight(1f), key = { photos[it].name }) { page ->
+                    Preview(photos[page], true, Modifier.fillMaxSize(), ContentScale.Fit)
+                }
+                val file = photos.getOrNull(pager.currentPage) ?: return@Column
+                Text(
+                    "${pager.currentPage + 1} of ${photos.size}   ${file.name.substringAfterLast('/')}   ${sizeText(file.size)}",
+                    Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button({ act("get", arrayOf(file.name)) {} }) { Text(downloadText(state.downloads[file.name], "Download original")) }
+                    TextButton({ open = "" }) { Text("Close", color = Color.White) }
+                }
+            }
+        }
     }
 }

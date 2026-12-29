@@ -16,6 +16,7 @@ import time
 from files import RECEIVED, Files, TransferError, clean, why_not_share
 from keys import NAME, KeyProblem, load_identity, load_peers, save_peers
 from link import STUN_SERVERS, Link, local_addresses, main_address, resolve
+from previews import Previews
 from secure import Rejected, read_code, safety_number
 
 
@@ -158,6 +159,7 @@ def main():
     else:
         print(f"Sharing, read only: {folder}\n(hidden files and links are left out)")
     files = Files(None if reason else folder, folder / (RECEIVED + args.peer), on_event)
+    Previews(files)  # an app on the other side may show our photos
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2 ** 20)

@@ -15,6 +15,8 @@ from app import App
 from keys import save_peers
 from link import local_addresses
 from session import Session
+from previews import pillow
+from test_previews import photo
 from test_meet import PASSWORD, Server
 from test_punch import watch_threads
 
@@ -61,16 +63,18 @@ class AppTest(unittest.TestCase):
             time.sleep(0.01)
         self.fail(self.app.session.state())
 
-    def shot(self, name):
+    def shot(self, name, window=None):
         if SHOTS:
             from PIL import ImageGrab
-            self.root.attributes("-topmost", True)
+            window = window or self.root
+            window.attributes("-topmost", True)
             end = time.monotonic() + 0.4
             while time.monotonic() < end:
                 self.root.update()
-            x, y = self.root.winfo_rootx(), self.root.winfo_rooty()
-            ImageGrab.grab((x, y, x + self.root.winfo_width(), y + self.root.winfo_height())).save(
+            x, y = window.winfo_rootx(), window.winfo_rooty()
+            ImageGrab.grab((x, y, x + window.winfo_width(), y + window.winfo_height())).save(
                 pathlib.Path(SHOTS, name + ".png"))
+            window.attributes("-topmost", False)
 
     def test_the_whole_way(self):
         app, (mine, other), parts = self.app, self.sessions, lambda: self.app.parts
@@ -114,9 +118,15 @@ class AppTest(unittest.TestCase):
         self.assertIn("password first", app.error["text"])
         other.set_wake_password(PASSWORD, str(self.homes[1] / "share"))
         other.allow_wake("window", True)
-        parts()["password"].insert(0, PASSWORD)
         self.shot("6-device")
         parts()["connect"].invoke()
+        self.until(lambda: "wake_now" in parts())
+        parts()["wake_now"].invoke()
+        self.assertIn("password", app.error["text"])
+        parts()["password"].insert(0, PASSWORD)
+        self.shot("6-calling")
+        parts()["wake_now"].invoke()
+        self.assertNotIn("wake_now", parts())
         self.until(lambda: "tree" in parts() and other.woken)
         app.stop_button.invoke()
         self.until(lambda: "connect" in parts())
@@ -195,6 +205,63 @@ class AppTest(unittest.TestCase):
         self.until(lambda: other.offers == {})
         parts()["web_remove", port].invoke()
         self.assertEqual(mine.web_servers(), [])
+
+    @unittest.skipUnless(pillow(), "needs Pillow")
+    def test_gallery(self):
+        app, (mine, other) = self.app, self.sessions
+        save_peers(mine.home, {"other": other.meet.mine.hex()})
+        save_peers(other.home, {"window": mine.meet.mine.hex()})
+        share = self.homes[1] / "share"
+        for file in list(share.rglob("*")):
+            if file.is_file():
+                file.unlink()
+        for i in range(60):
+            (share / f"IMG_{i:03}.jpg").write_bytes(photo(1200, 800 + 10 * i))
+        (share / "broken.jpg").write_bytes(b"no picture")
+        (share / "clip.mp4").write_bytes(b"no video")
+        (share / "note.txt").write_bytes(b"x")
+        app.folder.set(str(self.homes[0] / "share"))  # downloads go in there, not to the real Downloads
+        app.go("device", "other")
+        app.parts["connect"].invoke()
+        other.connect("window", str(share))
+        self.until(lambda: "book" in app.parts and app.gallery and len(app.gallery.items) == 62)
+        gallery = app.gallery
+        self.assertEqual(app.parts["book"].select(), str(gallery.frame))  # opened by itself
+        self.until(lambda: gallery.drawn and all(shown is not None for shown in gallery.drawn.values()))
+        self.assertLess(len(gallery.drawn), 40)                            # only what is on the screen
+        self.assertLess(len(mine.previews), 40)
+        self.shot("10-gallery")
+        gallery.canvas.yview_moveto(1)
+        self.until(lambda: 61 in gallery.drawn and all(shown is not None for shown in gallery.drawn.values()))
+        self.assertEqual(gallery.drawn[61], "")                            # the video has no picture here
+        gallery.canvas.yview_moveto(0)
+        gallery.fill()
+
+        class At:
+            x, y = 20, 20
+        gallery.click(At)
+        viewer = gallery.viewer
+        self.until(lambda: viewer.shown == "big")
+        self.shot("11-viewer", viewer.top)
+        viewer.next.invoke()
+        self.assertIn("IMG_001", viewer.label["text"])
+        self.until(lambda: viewer.shown == "big")
+        viewer.save.invoke()
+        self.until(lambda: viewer.save["text"] == "Saved")
+        self.assertTrue((self.homes[0] / "share/received-from-other/IMG_001.jpg").exists())
+        while viewer.index < 60:
+            viewer.move(1)
+        self.until(lambda: viewer.shown == "none")
+        self.assertIn("No preview", viewer.screen["text"])
+        viewer.close()
+        self.assertIsNone(gallery.viewer)
+        gallery.click(At)
+        log = "\n".join(entry["text"] for entry in other.log)
+        self.assertIn("window is looking at previews of our photos", log)
+        self.assertIn("window is viewing IMG_000.jpg", log)
+        app.stop_button.invoke()                                           # closes the photo too
+        self.until(lambda: "connect" in app.parts)
+        self.assertIsNone(app.gallery)
 
     def test_nobody_answers(self):
         old, session_module.CALL_FOR = session_module.CALL_FOR, 0.5

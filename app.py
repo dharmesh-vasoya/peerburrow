@@ -8,6 +8,7 @@ from tkinter import filedialog, font, messagebox, ttk
 
 from files import clean
 from keys import KeyProblem, load_settings, save_settings
+from previews import pillow, read_preview
 from session import LIVE, REST, Problem, Session
 
 INK, SOFT, LINE, PAPER, SIDE = "#16232e", "#5d6d7a", "#d9e0e5", "#ffffff", "#f1f4f6"
@@ -35,7 +36,7 @@ class App:
         self.root, self.session = root, session
         self.page, self.drawn, self.version, self.log_seen = ("pair", ""), None, -1, None
         self.folder = tk.StringVar(root, load_settings(session.home).get("folder", ""))
-        self.parts = {}
+        self.parts, self.gallery = {}, None
         self._styles()
         root.title("UDP Punch")
         root.configure(bg=PAPER)
@@ -159,6 +160,9 @@ class App:
         if page == self.drawn:
             return
         self.drawn, self.version, self.parts = page, -1, {}
+        if self.gallery and self.gallery.viewer:
+            self.gallery.viewer.close()
+        self.gallery = None
         for child in self.body.winfo_children():
             child.destroy()
         getattr(self, "_" + {"preparing": "busy", "calling": "busy", "connecting": "busy"}.get(page[0], page[0]))()
@@ -256,13 +260,10 @@ class App:
 
     def _device(self):
         name = self.page[1]
-        self._heading(name, "Press Connect on both devices. If nobody is there, type the wake password that was "
-                      "set on that device.")
+        self._heading(name, "Press Connect on both devices. No code is needed any more.")
         self._folder_row()
-        password = self._field("password", "Wake password, only if nobody is there", show="\u2022")
-        connect = lambda *_: self.attempt(self.session.connect, name, self.folder.get() or None, password.get())
-        self._button("connect", f"Connect to {name}", connect, True)
-        password.bind("<Return>", connect)
+        self._button("connect", f"Connect to {name}",
+                     lambda: self.attempt(self.session.connect, name, self.folder.get() or None), True)
         allowed = tk.BooleanVar(self.body, name in self.session.wake_settings()["devices"])
 
         def allow():
@@ -335,12 +336,26 @@ class App:
 
     def _busy(self):
         texts = {"preparing": "Asking public servers for our address.",
-                 "calling": "Press Connect on the other device too. If you typed its wake password, just wait.",
+                 "calling": "Press Connect on the other device too.",
                  "connecting": "Both devices are sending to each other to open the way."}
         self._heading(self.session.device, texts[self.drawn[0]] + " This stops by itself if there is no answer.")
         bar = ttk.Progressbar(self.body, mode="indeterminate")
-        bar.pack(fill="x")
+        bar.pack(fill="x", pady=(0, self.px(20)))
         bar.start(20)
+        if self.drawn[0] != "calling":
+            return
+        if self.session.state()["wake_sent"]:
+            self._label("Waking it. If nothing happens, the password may be wrong or remote wake is off there.")
+            return
+        password = self._field("password", "Nobody there? Type the wake password that was set on that device",
+                               show="\u2022")
+
+        def wake(*_):
+            if self.attempt(self.session.wake_now, password.get()):
+                self.drawn = None
+                self.draw()
+        self._button("wake_now", "Wake it", wake)
+        password.bind("<Return>", wake)
 
     def _code(self):
         self._heading(f"Pair with {self.session.device}", "Send your code to the other device, and paste its code "
@@ -379,6 +394,9 @@ class App:
         files = ttk.Frame(book, padding=(0, self.px(10)))
         chat = ttk.Frame(book, padding=(0, self.px(10)))
         book.add(files, text="Their files")
+        photos = ttk.Frame(book, padding=(0, self.px(10)))
+        book.add(photos, text="Photos", state="hidden")
+        self.gallery = Gallery(self, photos)
         book.add(chat, text="Chat")
         web = ttk.Frame(book, padding=(self.px(10), self.px(12)))
         book.add(web, text="Web")
@@ -420,7 +438,7 @@ class App:
                        height=4, spacing3=self.px(4))
         talk.tag_configure("who", foreground=SOFT, font=self.small)
         talk.pack(fill="both", expand=True)
-        self.parts.update(entry=entry, talk=talk, book=book, web=web)
+        self.parts.update(entry=entry, talk=talk, book=book, web=web, photos=photos)
         self.talk_seen = None
 
     def _fill_web(self, state):
@@ -510,12 +528,14 @@ class App:
             for i, file in enumerate(files):
                 tree.insert("", "end", iid=str(i), text=clean(file["name"]), values=(size_text(file["size"]), ""))
             self.rows = {name: str(i) for i, name in enumerate(self.names)}
+            self.gallery.show([(file["name"], file["kind"]) for file in files if file["kind"]], len(files))
         for item in state["downloads"]:
             text = {"waiting": "Waiting", "running": f"{item['percent']}%", "saved": "Saved",
                     "paused": "Paused", "failed": f"Not saved: {item['note']}"}[item["status"]]
             if self.status_shown.get(item["name"]) != text and item["name"] in self.rows:
                 self.status_shown[item["name"]] = text
                 tree.set(self.rows[item["name"]], "status", text)
+        self.gallery.tick(state)
         self._fill_web(state)
         seen = (len(state["messages"]), state["messages"][-1] if state["messages"] else None)
         if seen != self.talk_seen:
@@ -537,6 +557,182 @@ class App:
         self.root.after_cancel(self.timer)
         self.session.shut_down()
         self.root.destroy()
+
+
+class Gallery:
+    """The photos and videos among their files, as a grid. Only what is on the
+    screen is drawn and fetched, so a folder with thousands of photos is fine."""
+
+    def __init__(self, app, frame):
+        self.app, self.frame = app, frame
+        self.items, self.drawn, self.offered = [], {}, False
+        self.viewer = None
+        px = app.px
+        self.cell, self.gap = px(150), px(8)
+        self.note = tk.Label(frame, font=app.small, bg=PAPER, fg=SOFT, anchor="w", justify="left")
+        self.note.pack(side="bottom", fill="x", pady=(px(8), 0))
+        self.canvas = tk.Canvas(frame, bg=PAPER, highlightthickness=0, takefocus=1)
+        bar = ttk.Scrollbar(frame, command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        self.canvas.pack(fill="both", expand=True)
+        self.canvas.bind("<Configure>", lambda _: self.lay_out())
+        self.canvas.bind("<Button-1>", self.click)
+        self.canvas.bind("<MouseWheel>", lambda e: self.scroll(-1 if e.delta > 0 else 1))
+        self.canvas.bind("<Button-4>", lambda _: self.scroll(-1))  # Linux
+        self.canvas.bind("<Button-5>", lambda _: self.scroll(1))
+
+    def show(self, items, of):
+        """A new list. If most of the folder is photos, it opens as a gallery."""
+        book = self.app.parts["book"]
+        self.items = items
+        book.tab(self.frame, state="normal" if items else "hidden", text=f"Photos ({len(items)})")
+        if of and not self.offered:
+            self.offered = True
+            if 2 * len(items) >= of:
+                book.select(self.frame)
+        self.note.configure(text="Click a photo to see it large." if pillow() else
+                            "To see the pictures here, this computer needs Pillow:  "
+                            + ("pip install pillow" if sys.platform == "win32" else "sudo apt install python3-pil"))
+        self.lay_out()
+
+    def lay_out(self):
+        self.canvas.delete("all")
+        self.drawn = {}
+        step = self.cell + self.gap
+        self.columns = max(1, (self.canvas.winfo_width() + self.gap) // step)
+        rows = -(-len(self.items) // self.columns)
+        self.canvas.configure(scrollregion=(0, 0, self.columns * step, max(rows * step, self.canvas.winfo_height())),
+                              yscrollincrement=step // 2)
+        self.fill()
+
+    def scroll(self, way):
+        self.canvas.yview_scroll(way, "units")
+        self.fill()
+
+    def place(self, i):
+        step = self.cell + self.gap
+        return i % self.columns * step, i // self.columns * step
+
+    def fill(self):
+        if not self.items or not self.canvas.winfo_viewable():
+            return
+        step = self.cell + self.gap
+        top = self.canvas.canvasy(0)
+        first = max(0, int(top // step)) * self.columns
+        seen = range(first, min(len(self.items), int((top + self.canvas.winfo_height()) // step + 1) * self.columns))
+        for i in [i for i in self.drawn if i not in seen]:
+            self.canvas.delete(f"tile{i}")
+            del self.drawn[i]
+        for i in seen:
+            name, kind = self.items[i]
+            x, y = self.place(i)
+            if i not in self.drawn:
+                self.drawn[i] = None
+                self.canvas.create_rectangle(x, y, x + self.cell, y + self.cell, fill=SIDE, outline="", tags=f"tile{i}")
+            if self.drawn[i] is None and (data := self.app.session.preview(name)) is not None:
+                ppm = read_preview(data, (self.cell, self.cell), True)
+                if ppm:
+                    self.drawn[i] = tk.PhotoImage(master=self.canvas, data=ppm)
+                    self.canvas.create_image(x, y, anchor="nw", image=self.drawn[i], tags=f"tile{i}")
+                else:
+                    self.drawn[i] = ""
+                    self.canvas.create_text(x + self.cell // 2, y + self.cell // 2, width=self.cell - self.gap,
+                                            justify="center", font=self.app.small, fill=SOFT, tags=f"tile{i}",
+                                            text=clean(name.rpartition("/")[2])[:60])
+                if kind == "video":
+                    self.canvas.create_text(x + self.gap, y + self.cell - self.gap, anchor="sw", text="\u25b6 Video",
+                                            font=self.app.small, fill="white" if ppm else ACCENT, tags=f"tile{i}")
+
+    def click(self, event):
+        step = self.cell + self.gap
+        column, across = divmod(int(self.canvas.canvasx(event.x)), step)
+        row, down = divmod(int(self.canvas.canvasy(event.y)), step)
+        i = row * self.columns + column
+        if column < self.columns and across < self.cell and down < self.cell and i < len(self.items):
+            if self.viewer:
+                self.viewer.close()
+            self.viewer = Viewer(self, i)
+
+    def tick(self, state):
+        self.fill()
+        if self.viewer:
+            self.viewer.tick(state)
+
+
+class Viewer:
+    """One photo, as large as its window."""
+
+    def __init__(self, gallery, index):
+        self.gallery, self.app, self.index = gallery, gallery.app, index
+        app, px = self.app, self.app.px
+        self.items = gallery.items
+        self.top = top = tk.Toplevel(app.root, bg=INK)
+        top.geometry(f"{px(900)}x{px(700)}")
+        top.minsize(px(420), px(320))
+        row = ttk.Frame(top, padding=px(10))
+        row.pack(side="bottom", fill="x")
+        self.back = ttk.Button(row, text="Previous", command=lambda: self.move(-1))
+        self.next = ttk.Button(row, text="Next", command=lambda: self.move(1))
+        self.save = ttk.Button(row, style="Main.TButton", command=lambda: app.attempt(app.session.get, self.name))
+        for button in (self.back, self.next, self.save):
+            button.pack(side="left", padx=(0, px(8)))
+        self.label = tk.Label(row, font=app.small, bg=PAPER, fg=SOFT, anchor="w")
+        self.label.pack(side="left", fill="x", expand=True)
+        self.screen = tk.Label(top, bg=INK, fg="white", font=app.text)
+        self.screen.pack(fill="both", expand=True)
+        self.screen.pack_propagate(False)
+        self.screen.bind("<Configure>", lambda _: self.draw(True))
+        for key, way in (("<Left>", -1), ("<Right>", 1)):
+            top.bind(key, lambda _, way=way: self.move(way))
+        top.bind("<Escape>", lambda _: self.close())
+        top.bind("<Destroy>", lambda e: e.widget is top and self.closed())
+        top.focus_set()
+        self.move(0)
+
+    @property
+    def name(self):
+        return self.items[self.index][0]
+
+    def move(self, way):
+        self.index = min(len(self.items) - 1, max(0, self.index + way))
+        self.back.configure(state="normal" if self.index else "disabled")
+        self.next.configure(state="normal" if self.index < len(self.items) - 1 else "disabled")
+        self.top.title(clean(self.name))
+        self.label.configure(text=f"{self.index + 1} of {len(self.items)}   {clean(self.name)}")
+        self.shown = self.image = None  # which size is drawn: None, "small", "big" or "none"
+        self.draw()
+
+    def draw(self, again=False):
+        if again:
+            self.shown = None
+        if self.shown in ("big", "none"):
+            return
+        box = max(50, self.screen.winfo_width()), max(50, self.screen.winfo_height())
+        small, big = self.app.session.preview(self.name), self.app.session.preview(self.name, True)
+        kind, data = ("big", big) if big else ("small", small) if small else ("none", b"")
+        if big is None and not small:
+            self.screen.configure(image="", text="Loading")
+            return
+        if kind == self.shown:
+            return
+        ppm = read_preview(data, box)
+        self.shown = "none" if big == b"" else kind
+        self.image = tk.PhotoImage(master=self.top, data=ppm) if ppm else None
+        self.screen.configure(image=self.image or "", text="" if ppm else "No preview. You can still download the file.")
+
+    def tick(self, state):
+        self.draw()
+        download = next((d for d in state["downloads"] if d["name"] == self.name), {"status": ""})
+        self.save.configure(text={"": "Download original", "waiting": "Waiting", "running": f"{download.get('percent')}%",
+                                  "saved": "Saved", "paused": "Paused", "failed": "Not saved"}[download["status"]])
+
+    def close(self):
+        self.top.destroy()
+
+    def closed(self):
+        if self.gallery.viewer is self:
+            self.gallery.viewer = None
 
 
 def session_call(app, name, *arguments):

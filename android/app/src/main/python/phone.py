@@ -38,6 +38,10 @@ class PhoneShare(Share):
         self.opened_as = info.st_size, info.st_mtime_ns
         return file
 
+    def preview(self, name, size, changed, big):
+        """Android makes it. It also knows HEIC photos and videos."""
+        return bytes(Storage.preview(self.tree, self.ids[name], big))
+
     def same(self, file, size, changed):
         info = os.fstat(file.fileno())
         return info.st_size == size and (info.st_size, info.st_mtime_ns) == self.opened_as
@@ -75,6 +79,9 @@ class Phone:
 
     def read(self, name):
         return getattr(self.session, name)()
+
+    def preview(self, name, big):
+        return self.session.preview(name, big)
 
     def do(self, name, *arguments):
         """Returns the problem in plain words, or nothing."""

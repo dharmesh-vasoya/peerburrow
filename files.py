@@ -18,7 +18,9 @@ import threading
 import time
 
 LIST, LISTED, READ, PART, REFUSED = 5, 6, 7, 8, 9
-KINDS = (LIST, LISTED, READ, PART, REFUSED)
+PEEK, PEEKED, NO_PEEK = 16, 17, 18  # previews.py
+PREVIEW_KINDS = (PEEK, PEEKED, NO_PEEK)
+KINDS = (LIST, LISTED, READ, PART, REFUSED, *PREVIEW_KINDS)
 
 PART_SIZE = 1100         # fits in one internet packet together with our headers
 PAGE_SIZE = 1100
@@ -36,6 +38,10 @@ RESERVED = {"con", "prn", "aux", "nul", "conin$", "conout$",
 
 
 class TransferError(Exception):
+    pass
+
+
+class NoAnswer(TransferError):
     pass
 
 
@@ -149,6 +155,12 @@ class Share:
             | getattr(os, "O_NONBLOCK", 0)
         return os.fdopen(os.open(path, flags), "rb")
 
+    def preview(self, name, size, changed, big):
+        """A JPEG of a listed photo, or nothing."""
+        from previews import make_preview
+        with self.open(name) as file:
+            return make_preview(file, big) if self.same(file, size, changed) else b""
+
     def same(self, file, size, changed):
         info = os.fstat(file.fileno())
         return (info.st_size, info.st_mtime_ns) == (size, changed)
@@ -159,46 +171,19 @@ class Share:
             self.opened = None
 
 
-class Files:
-    """Answers the peer's requests, and makes ours. One download at a time.
+class Puller:
+    """Asks the peer for numbered pieces and puts up with lost packets."""
+    ANSWERS, REFUSAL, SILENCE = (LISTED, PART, REFUSED), REFUSED, 60
 
-    The phone app replaces `share`, `have` and `finish`, because Android gives
-    out folders without giving their paths.
-    """
-
-    def __init__(self, root, inbox, on_event):
-        self.share, self.inbox, self.on_event = Share(root), inbox, on_event
-        self.link = None
+    def __init__(self, on_event):
+        self.on_event = on_event
         self.answers = queue.Queue(4096)
         self.first, self.count = 0, 0  # ids of the requests we are waiting for
-        self.busy = threading.Lock()
-        self.told = None
 
-    # ---------------------------------------- socket thread, only genuine packets
-
-    def receive(self, kind, body):
-        if len(body) < 4:
-            return
-        request = body[:4]
-        if kind == LIST and len(body) == 8:
-            start = struct.unpack("!I", body[4:])[0]
-            if start == 0:
-                self.share.scan()
-                self.told = None
-            self._reply(LISTED, request + self.share.page(start))
-        elif kind == READ and len(body) == 20:
-            number, index, offset = struct.unpack("!IIQ", body[4:])
-            data = self.share.read(number, index, offset)
-            if data is None:
-                self._reply(REFUSED, request)
-                return
-            if self.told != index:
-                self.told = index
-                name = clean(self.share.files[index][0])
-                self.on_event("log", f"the other side is downloading {name}")
-            self._reply(PART, request + data)
-        elif kind in (LISTED, PART, REFUSED):
-            position = (struct.unpack("!I", request)[0] - self.first) % 2 ** 32
+    def _answered(self, kind, body):
+        """From the link's thread: an answer, if it is one we wait for."""
+        if kind in self.ANSWERS and len(body) >= 4:
+            position = (struct.unpack("!I", body[:4])[0] - self.first) % 2 ** 32
             if position < self.count:
                 try:
                     self.answers.put_nowait((position, kind, body[4:]))
@@ -206,9 +191,11 @@ class Files:
                     pass  # it will be asked for again
 
     def _reply(self, kind, body):
-        self.link._send(bytes([kind]) + body)
+        with self.link.lock:
+            self.link._send(bytes([kind]) + body)
 
-    # ------------------------------------------------------------- caller's thread
+    def _refused(self, body):
+        return TransferError("it changed or is no longer there, look at /ls again")
 
     def _pull(self, count, make, expected, handle, patient):
         """Asks for `count` things, several at once, again when one is lost.
@@ -236,8 +223,8 @@ class Files:
                     window, heard = 16.0, time.monotonic()
                     pending = {i: (0, True) for i in pending}  # ask for all of them again
                     continue
-                if now - heard > SILENCE:
-                    raise TransferError("the other side is not answering")
+                if now - heard > self.SILENCE:
+                    raise NoAnswer("the other side is not answering")
                 send = []
                 while following < count and len(pending) + len(send) < window:
                     send.append(following)
@@ -262,8 +249,8 @@ class Files:
                     continue
                 if i not in pending:
                     continue  # a second copy
-                if kind == REFUSED:
-                    raise TransferError("it changed or is no longer there, look at /ls again")
+                if kind == self.REFUSAL:
+                    raise self._refused(body)
                 if kind != expected:
                     continue
                 handle(i, body)
@@ -276,6 +263,54 @@ class Files:
         finally:
             with self.link.lock:
                 self.first, self.count = (self.first + self.count) % 2 ** 32, 0
+
+
+class Files(Puller):
+    """Answers the peer's requests, and makes ours. One download at a time.
+
+    The phone app replaces `share`, `have` and `finish`, because Android gives
+    out folders without giving their paths.
+    """
+
+    def __init__(self, root, inbox, on_event):
+        super().__init__(on_event)
+        self.share, self.inbox = Share(root), inbox
+        self.link = self.previews = None
+        self.current = None, []  # number and files of the newest list we got
+        self.busy = threading.Lock()
+        self.told = None
+
+    # ---------------------------------------- socket thread, only genuine packets
+
+    def receive(self, kind, body):
+        if kind in PREVIEW_KINDS:
+            if self.previews:
+                self.previews.receive(kind, body)
+            return
+        if len(body) < 4:
+            return
+        request = body[:4]
+        if kind == LIST and len(body) == 8:
+            start = struct.unpack("!I", body[4:])[0]
+            if start == 0:
+                self.share.scan()
+                self.told = None
+            self._reply(LISTED, request + self.share.page(start))
+        elif kind == READ and len(body) == 20:
+            number, index, offset = struct.unpack("!IIQ", body[4:])
+            data = self.share.read(number, index, offset)
+            if data is None:
+                self._reply(REFUSED, request)
+                return
+            if self.told != index:
+                self.told = index
+                name = clean(self.share.files[index][0])
+                self.on_event("log", f"the other side is downloading {name}")
+            self._reply(PART, request + data)
+        else:
+            self._answered(kind, body)
+
+    # ------------------------------------------------------------- caller's thread
 
     def list(self):
         """The peer's files: (list number, [(name, size, time of change)])."""
@@ -314,6 +349,7 @@ class Files:
                 raise TransferError("the list changed meanwhile, try again")
             if total > MAX_FILES or len(files) > total or (len(files) == before and total > before):
                 raise TransferError("the other side sent a broken list")
+        self.current = number, files
         return number, files
 
     def get(self, wanted):
