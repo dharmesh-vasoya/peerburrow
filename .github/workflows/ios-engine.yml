@@ -1,0 +1,68 @@
+name: iPhone engine
+on:
+  push:
+    branches: [ios-engine]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios-engine-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: XcodeGen
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Python for iOS
+        run: ios/get-parts.sh
+      - name: An empty screen, where the real ones are not there yet
+        run: |
+          [ -d ios/PeerBurrow/UI ] && exit 0
+          mkdir ios/PeerBurrow/UI
+          cat > ios/PeerBurrow/UI/App.swift <<'SWIFT'
+          import SwiftUI
+          @main struct EmptyApp: App { var body: some Scene { WindowGroup { Text("PeerBurrow engine") } } }
+          SWIFT
+      - name: Xcode project
+        run: xcodegen generate --spec ios/project.yml
+      - name: Test on a simulator
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          phone=$(xcrun simctl list devices available -j | python3 -c 'import json, sys; print([d["udid"] for system in json.load(sys.stdin)["devices"].items() if "iOS" in system[0] for d in system[1] if d["name"].startswith("iPhone")][-1])')
+          xcodebuild test -project ios/PeerBurrow.xcodeproj -scheme PeerBurrow -destination "id=$phone" \
+            -derivedDataPath ios/build -resultBundlePath ios/build/tests.xcresult CODE_SIGN_IDENTITY=- 2>&1 \
+            | tee ios/build-test.log | grep -vE '^(    |$|(CompileC|SwiftCompile|SwiftEmitModule|CopySwiftLibs|Creating framework|Installing binary|Signing framework))'
+      - name: App for iPhones, not signed
+        run: |
+          set -o pipefail
+          xcodebuild build -project ios/PeerBurrow.xcodeproj -scheme PeerBurrow -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO 2>&1 | tail -40
+          mkdir -p ios/build/ipa/Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/PeerBurrow.app ios/build/ipa/Payload/
+          app=ios/build/ipa/Payload/PeerBurrow.app
+          plutil -p "$app/Info.plist"
+          lipo -archs "$app/PeerBurrow"
+          test -f "$app/Frameworks/cryptography.hazmat.bindings._rust.framework/cryptography.hazmat.bindings._rust"
+          test -f "$app/app/session.py"
+          (cd ios/build/ipa && zip -qry ../PeerBurrow-unsigned.ipa Payload)
+          ls -l ios/build/PeerBurrow-unsigned.ipa && du -sh "$app"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: PeerBurrow-unsigned-ipa
+          path: ios/build/PeerBurrow-unsigned.ipa
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: test-log
+          path: ios/build-test.log

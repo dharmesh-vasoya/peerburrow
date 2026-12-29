@@ -608,15 +608,15 @@ class Session:
             if self.phase in LIVE:
                 self.jobs.put(job)
 
-    def disconnect(self):
+    def disconnect(self, reason="disconnected by you"):
         with self.lock:
             link, phase = self.link, self.phase
             if phase in REST:
                 return
             self.link = None
         if link:
-            link.close("disconnected by you")
-        self._event("closed", "disconnected by you")
+            link.close(reason)
+        self._event("closed", reason)
         with self.lock:
             self.run += 1
         self._watch()
