@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.apk
+*.key
+peers.json
+settings.json
+received-from-*/
+.unfinished-*
