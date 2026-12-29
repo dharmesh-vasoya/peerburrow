@@ -41,7 +41,7 @@ jobs:
           phone=$(xcrun simctl list devices available -j | python3 -c 'import json, sys; print([d["udid"] for system in json.load(sys.stdin)["devices"].items() if "iOS" in system[0] for d in system[1] if d["name"].startswith("iPhone")][-1])')
           xcodebuild test -project ios/PeerBurrow.xcodeproj -scheme PeerBurrow -destination "id=$phone" \
             -derivedDataPath ios/build -resultBundlePath ios/build/tests.xcresult CODE_SIGN_IDENTITY=- 2>&1 \
-            | tee ios/build-test.log | grep -vE '^(    |$|(CompileC|SwiftCompile|SwiftEmitModule|CopySwiftLibs|Creating framework|Installing binary|Signing framework))'
+            | tee ios/build-test.log | grep -vE '^(    |$|(CompileC|Swift[A-Z]|Copy|ScanDep|Emit|Ld|CodeSign|Creating framework|Installing binary|Signing framework))'
       - name: App for iPhones, not signed
         run: |
           set -o pipefail

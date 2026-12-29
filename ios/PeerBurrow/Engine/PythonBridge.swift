@@ -77,7 +77,8 @@ enum Python {
             let thread = Thread {
                 let app = Bundle.main.bundlePath
                 let library = app + "/python/lib/python3.13"
-                let paths = [library, library + "/lib-dynload", library + "/site-packages", app + "/app"].map { strdup($0) }
+                let places: [String] = [library, library + "/lib-dynload", library + "/site-packages", app + "/app"]
+                let paths: [UnsafeMutablePointer<CChar>?] = places.map { strdup($0) }
                 defer { paths.forEach { free($0) } }
                 if let problem = host_start(app + "/python", paths.map { UnsafePointer($0) }, Int32(paths.count)) {
                     done.resume(throwing: EngineProblem(text: "The engine did not start: " + String(cString: problem)))
@@ -103,10 +104,10 @@ enum Python {
     static func call(_ module: String, _ function: String, _ text: String) throws -> Data? {
         var data: UnsafeMutablePointer<UInt8>?
         var size = 0
-        let result = host_call(module, function, text, &data, &size)
+        let result = Int(host_call(module, function, text, &data, &size))
         defer { free(data) }
-        if result == HOST_NOTHING.rawValue { return nil }
-        guard result == HOST_ANSWER.rawValue, let data else { throw EngineProblem(text: "Something went wrong in the engine.") }
+        if result == HOST_NOTHING { return nil }
+        guard result == HOST_ANSWER, let data else { throw EngineProblem(text: "Something went wrong in the engine.") }
         return Data(bytes: data, count: size)
     }
 }
