@@ -19,7 +19,6 @@ targets:
       - path: PeerBurrow/Engine
         excludes: ["*.py"]
       - path: PeerBurrow/UI
-        optional: true
     dependencies:
       - framework: Parts/Python.xcframework
         embed: true
@@ -70,11 +69,22 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.udppunch.app.tests
         GENERATE_INFOPLIST_FILE: true
+  RealAppTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: PeerBurrow
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.udppunch.app.uitests
+        GENERATE_INFOPLIST_FILE: true
 schemes:
   PeerBurrow:
     build:
       targets:
         PeerBurrow: all
         EngineTests: [test]
+        RealAppTests: [test]
     test:
-      targets: [EngineTests]
+      targets: [EngineTests, RealAppTests]

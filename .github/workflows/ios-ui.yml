@@ -2,7 +2,7 @@
 name: iOS screens
 on:
   push:
-    branches: [ios-ui]
+    branches: [ios]
   workflow_dispatch:
 permissions:
   contents: read
